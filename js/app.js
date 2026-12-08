@@ -1091,6 +1091,7 @@ class NetflixApp {
         this.currentHero = null;
         this.watchlistKey = 'devflix_user_watchlist';
         this.cacheKey = 'devflix_api_catalog_cache_v5';
+        this.liteModeKey = 'devflix_lite_manual_v2';
         this.currentGenre = 'all';
         this.currentCountry = 'all';
         this.currentSort = 'featured';
@@ -1099,6 +1100,12 @@ class NetflixApp {
 
         this.videoTimer = null;
         this.isMuted = true;
+
+        // Auto-detect Smart TV / 1GB low-RAM devices before first DOM render
+        this.isTVDevice = this.detectTVEnvironment();
+        this.isLiteMode = this.detectInitialLiteMode();
+        document.body.classList.toggle('lite-mode', this.isLiteMode);
+        this.setupRuntimeTVRemoteDetector();
 
         // Categorized arrays loaded directly from API
         this.latestMovies = [];
@@ -1113,6 +1120,9 @@ class NetflixApp {
 
         // Check if cached API data exists in localStorage for instant boot
         const cached = this.loadApiCache();
+        const cacheAgeMs = cached && cached.timestamp ? (Date.now() - cached.timestamp) : Infinity;
+        this.hasFreshCache = Boolean(cached && cached.top10 && cached.top10.length > 0 && cacheAgeMs < 30 * 60 * 1000);
+
         if (cached && cached.top10 && cached.top10.length > 0) {
             this.applyApiCatalogs(cached);
         } else {
@@ -1120,6 +1130,140 @@ class NetflixApp {
         }
 
         this.init();
+    }
+
+    detectTVEnvironment() {
+        try {
+            const params = new URLSearchParams(window.location.search || '');
+            if (params.get('tv') === '1' || params.get('lite') === '1') return true;
+        } catch (e) {}
+
+        const ua = (navigator.userAgent || '').toLowerCase();
+        const platform = (navigator.platform || '').toLowerCase();
+        const combined = `${ua} ${platform}`;
+
+        // 1. Explicit Smart TV / TV Box / TV Browser User-Agents
+        const tvRegex = /smart-tv|smarttv|googletv|android tv|tizen|web0s|webos|netcast|viera|aquos|bravia|aft|crkey|mibox|hbbtv|hisense|vidaa|philips|panasonic|sharp|toshiba|tcl|changhong|skyworth|coocaa|tvbro|puffin|browsehere|zeus|jio|odin|vewd|opera tv|foxxum|leanback|large screen|ce-html|dlna|roku|firetv|shield|chromecast|tv box|tvbox|tx3|mxq|x96|h96|tanix|beelink|mecool|ugoos|zidoo|unifi|astro/;
+        if (tvRegex.test(combined)) return true;
+
+        // 2. Android / ARM Linux without touchscreen (or Desktop-spoofing Android TV Box)
+        const isArmOrAndroid = /android|armv7|armv8|aarch64|linux arm/.test(combined);
+        const maxTouch = typeof navigator.maxTouchPoints === 'number' ? navigator.maxTouchPoints : 0;
+        const sw = window.screen ? window.screen.width : window.innerWidth;
+        const sh = window.screen ? window.screen.height : window.innerHeight;
+        const isLandscapeLarge = Math.max(sw, sh) >= 960 && sw >= sh;
+
+        if (isArmOrAndroid && maxTouch === 0) return true;
+        if (isArmOrAndroid && !/mobile/.test(ua) && isLandscapeLarge) return true;
+
+        // 3. Check GPU Renderer for common 1GB/2GB Smart TV & Android Box GPUs (Mali-400/450/G31/T720)
+        try {
+            const canvas = document.createElement('canvas');
+            const gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
+            if (gl) {
+                const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+                const renderer = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '').toLowerCase() : '';
+                const loseExt = gl.getExtension('WEBGL_lose_context');
+                if (loseExt) loseExt.loseContext();
+                if (/mali-400|mali-450|mali-g31|mali-t720|mali-t820|videocore/.test(renderer)) {
+                    return true;
+                }
+            }
+        } catch (e) {}
+
+        return false;
+    }
+
+    detectInitialLiteMode() {
+        try {
+            const manualPref = localStorage.getItem(this.liteModeKey);
+            if (manualPref === '1') return true;
+            if (manualPref === '0') return false;
+        } catch (e) {}
+
+        if (this.isTVDevice) return true;
+
+        const lowRam = typeof navigator.deviceMemory === 'number' && navigator.deviceMemory <= 2;
+        const ua = (navigator.userAgent || '').toLowerCase();
+        const lowCpuArm = typeof navigator.hardwareConcurrency === 'number' && navigator.hardwareConcurrency <= 4 && /android|linux/.test(ua);
+        return Boolean(lowRam || lowCpuArm);
+    }
+
+    setupRuntimeTVRemoteDetector() {
+        // If browser spoofed Desktop PC UA completely, detect first actual TV remote hardware key press
+        const onKey = (e) => {
+            const tvRemoteKeyCodes = [19, 20, 21, 22, 23, 4, 10009, 461, 179, 227, 228, 403, 404, 405, 406];
+            if (tvRemoteKeyCodes.includes(e.keyCode)) {
+                this.isTVDevice = true;
+                let hasManualOff = false;
+                try { hasManualOff = localStorage.getItem(this.liteModeKey) === '0'; } catch (err) {}
+                if (!this.isLiteMode && !hasManualOff) {
+                    this.isLiteMode = true;
+                    this.stopBackgroundVideo();
+                    this.syncLiteModeUI();
+                    this.renderAllRails();
+                    this.showToast('📺 Smart TV Dikesan: ⚡ Lite Mode Auto-ON');
+                }
+                window.removeEventListener('keydown', onKey);
+            }
+        };
+        window.addEventListener('keydown', onKey);
+    }
+
+    getScrollBehavior() {
+        return this.isLiteMode ? 'auto' : 'smooth';
+    }
+
+    showToast(message) {
+        let toast = document.getElementById('devflix-toast');
+        if (!toast) {
+            toast = document.createElement('div');
+            toast.id = 'devflix-toast';
+            toast.className = 'devflix-toast';
+            document.body.appendChild(toast);
+        }
+        toast.textContent = message;
+        toast.classList.add('show');
+        clearTimeout(this.toastTimer);
+        this.toastTimer = setTimeout(() => {
+            toast.classList.remove('show');
+        }, 2400);
+    }
+
+    syncLiteModeUI() {
+        document.body.classList.toggle('lite-mode', this.isLiteMode);
+        const navBtn = document.getElementById('lite-mode-toggle-btn');
+        const navBtnText = document.getElementById('lite-mode-btn-text');
+        const menuLabel = document.getElementById('menu-litemode-label');
+
+        if (navBtn) navBtn.classList.toggle('active', this.isLiteMode);
+        if (navBtnText) navBtnText.textContent = this.isLiteMode ? 'Lite: ON' : 'Lite: OFF';
+        if (menuLabel) menuLabel.textContent = this.isLiteMode ? '⚡ TV Lite Mode: ON (Jimat RAM)' : '⚡ TV Lite Mode: OFF';
+    }
+
+    toggleLiteMode() {
+        this.isLiteMode = !this.isLiteMode;
+        try {
+            localStorage.setItem(this.liteModeKey, this.isLiteMode ? '1' : '0');
+        } catch (e) {}
+
+        if (this.isLiteMode) {
+            this.stopBackgroundVideo();
+        }
+        this.syncLiteModeUI();
+        this.renderAllRails();
+        this.showToast(this.isLiteMode
+            ? '⚡ TV Lite Mode Aktif (Jimat RAM & Lancar untuk TV)'
+            : '✨ Standard Visual Mode Aktif');
+    }
+
+    openRandomSurprise() {
+        if (!this.allTitles || this.allTitles.length === 0) return;
+        const pick = this.allTitles[Math.floor(Math.random() * this.allTitles.length)];
+        if (pick) {
+            this.openInfoModal(pick);
+            this.showToast(`🎲 Pilihan Rawak: ${pick.title}`);
+        }
     }
 
     loadApiCache() {
@@ -1200,8 +1344,8 @@ class NetflixApp {
     }
 
     init() {
+        this.syncLiteModeUI();
         this.renderAllRails();
-        this.renderFeaturedSidePosters();
         this.setupHeroBillboard();
         this.setupGenreFilter();
         this.setupSortControls();
@@ -1232,11 +1376,13 @@ class NetflixApp {
         // Listen for history updates
         window.addEventListener('netflix_history_changed', () => {
             this.renderContinueWatching();
-            this.renderFeaturedSidePosters();
+            this.renderNextWatchRail();
         });
 
-        // Pull dynamic live titles from Cinemeta API in real-time!
-        this.fetchLiveCinemetaCatalogs();
+        // Only pull live API on startup if cache is missing or expired (>30 mins) to prevent double DOM rebuild on TV
+        if (!this.hasFreshCache) {
+            this.fetchLiveCinemetaCatalogs();
+        }
     }
 
     randomizeAndRenderAll() {
@@ -1245,7 +1391,6 @@ class NetflixApp {
         this.trendingMovies = shuffleArray(this.allTitles).filter(m => !this.top10Movies.some(t => t.id === m.id)).slice(0, 18);
         this.currentHero = this.latestMovies[0] || this.top10Movies[0];
         this.renderAllRails();
-        this.renderFeaturedSidePosters();
         if (this.currentHero) this.updateHeroDisplay(this.currentHero, false);
     }
 
@@ -1349,11 +1494,11 @@ class NetflixApp {
 
                 // Re-render UI with live data
                 this.renderAllRails();
-                this.renderFeaturedSidePosters();
                 if (this.currentHero) this.updateHeroDisplay(this.currentHero, false);
 
                 // Cache to localStorage for instant subsequent loads
                 this.saveApiCache(freshCatalogs);
+                this.hasFreshCache = true;
             }
         } catch (err) {
             console.error('Error fetching live Cinemeta catalogs:', err);
@@ -1365,9 +1510,9 @@ class NetflixApp {
 
         const banner = document.getElementById('hero-billboard');
         if (banner) {
-            // Hover directly on hero billboard plays official trailer in background after 300ms
+            // Hover directly on hero billboard plays official trailer in background after 300ms (disabled in Lite Mode)
             banner.addEventListener('mouseenter', () => {
-                if (!this.currentHero) return;
+                if (!this.currentHero || this.isLiteMode) return;
                 clearTimeout(this.heroVideoTimer);
                 this.heroVideoTimer = setTimeout(() => {
                     this.playBackgroundVideo(this.currentHero);
@@ -1376,6 +1521,7 @@ class NetflixApp {
 
             banner.addEventListener('mouseleave', () => {
                 clearTimeout(this.heroVideoTimer);
+                if (this.isLiteMode) return;
                 // Pause trailer and fade back to poster after leaving
                 this.heroVideoTimer = setTimeout(() => {
                     this.stopBackgroundVideo();
@@ -1485,19 +1631,23 @@ class NetflixApp {
     }
 
     onHoverCard(item) {
+        // In TV Lite Mode, skip heavy Hero image swap & YouTube background iframe on every D-Pad focus
+        if (this.isLiteMode) return;
+
         clearTimeout(this.videoTimer);
         clearTimeout(this.heroVideoTimer);
 
         // Update Billboard text and backdrop immediately
         this.updateHeroDisplay(item, true);
 
-        // Trigger ambient background video trailer after 350ms hover
+        // Trigger ambient background video trailer after 450ms hover
         this.videoTimer = setTimeout(() => {
             this.playBackgroundVideo(item);
-        }, 350);
+        }, 450);
     }
 
     onLeaveCard() {
+        if (this.isLiteMode) return;
         clearTimeout(this.videoTimer);
         clearTimeout(this.heroVideoTimer);
         this.stopBackgroundVideo();
@@ -1506,6 +1656,7 @@ class NetflixApp {
     }
 
     async playBackgroundVideo(item) {
+        if (this.isLiteMode) return;
         const videoLayer = document.getElementById('hero-video-layer');
         const backdropImg = document.getElementById('hero-backdrop-img');
         const previewTag = document.getElementById('live-preview-tag');
@@ -1663,33 +1814,36 @@ class NetflixApp {
         };
     }
 
-    renderAllRails() {
-        // Render Your Next Watch rail directly under Hero billboard
+    renderNextWatchRail() {
         const nextWatchContainer = document.getElementById('next-watch-rail');
-        if (nextWatchContainer) {
-            const history = window.netflixPlayer ? window.netflixPlayer.getHistory() : [];
-            const nextWatchPool = [];
-            if (history && history.length > 0) {
-                nextWatchPool.push(...history);
-            }
-            const seriesPool = (this.popularSeries && this.popularSeries.length > 0) ? this.popularSeries : POPULAR_TV_SERIES;
-            seriesPool.forEach(item => {
-                if (!nextWatchPool.some(x => x.id === item.id)) {
-                    nextWatchPool.push(item);
-                }
-            });
-            this.renderStandardRail(nextWatchPool.slice(0, 18), nextWatchContainer);
+        if (!nextWatchContainer) return;
+        const maxCards = this.isLiteMode ? 10 : 18;
+        const history = window.netflixPlayer ? window.netflixPlayer.getHistory() : [];
+        const nextWatchPool = [];
+        if (history && history.length > 0) {
+            nextWatchPool.push(...history);
         }
+        const seriesPool = (this.popularSeries && this.popularSeries.length > 0) ? this.popularSeries : POPULAR_TV_SERIES;
+        seriesPool.forEach(item => {
+            if (!nextWatchPool.some(x => x.id === item.id)) {
+                nextWatchPool.push(item);
+            }
+        });
+        this.renderStandardRail(nextWatchPool.slice(0, maxCards), nextWatchContainer);
+    }
 
-        this.renderLatestBlockbustersRail(this.latestMovies, document.getElementById('latest-rail'));
-        this.renderTop10Rail(this.top10Movies, document.getElementById('top10-rail'));
-        this.renderStandardRail(this.malaysiaMovies, document.getElementById('malaysia-rail'));
-        this.renderStandardRail(this.trendingMovies, document.getElementById('trending-rail'));
-        this.renderStandardRail(this.popularSeries, document.getElementById('tvseries-rail'));
-        this.renderStandardRail(this.actionMovies, document.getElementById('action-rail'));
-        this.renderStandardRail(this.scifiMovies, document.getElementById('scifi-rail'));
-        this.renderStandardRail(this.horrorMovies, document.getElementById('horror-rail'));
-        this.renderStandardRail(this.dramaMovies, document.getElementById('drama-rail'));
+    renderAllRails() {
+        const maxCards = this.isLiteMode ? 10 : 18;
+        this.renderNextWatchRail();
+        this.renderLatestBlockbustersRail((this.latestMovies || []).slice(0, maxCards), document.getElementById('latest-rail'));
+        this.renderTop10Rail((this.top10Movies || []).slice(0, 10), document.getElementById('top10-rail'));
+        this.renderStandardRail((this.malaysiaMovies || []).slice(0, maxCards), document.getElementById('malaysia-rail'));
+        this.renderStandardRail((this.trendingMovies || []).slice(0, maxCards), document.getElementById('trending-rail'));
+        this.renderStandardRail((this.popularSeries || []).slice(0, maxCards), document.getElementById('tvseries-rail'));
+        this.renderStandardRail((this.actionMovies || []).slice(0, maxCards), document.getElementById('action-rail'));
+        this.renderStandardRail((this.scifiMovies || []).slice(0, maxCards), document.getElementById('scifi-rail'));
+        this.renderStandardRail((this.horrorMovies || []).slice(0, maxCards), document.getElementById('horror-rail'));
+        this.renderStandardRail((this.dramaMovies || []).slice(0, maxCards), document.getElementById('drama-rail'));
     }
 
     renderLatestBlockbustersRail(items, container) {
@@ -1707,7 +1861,7 @@ class NetflixApp {
                 : (item.duration || item.year || '2025');
 
             card.innerHTML = `
-                <img class="card-poster" src="${posterSrc}" alt="${item.title}" loading="lazy" referrerpolicy="no-referrer"
+                <img class="card-poster" src="${posterSrc}" alt="${item.title}" loading="lazy" decoding="async" referrerpolicy="no-referrer"
                      data-id="${item.id}" data-title="${encodeURIComponent(item.title)}" data-year="${item.year || ''}" onerror="window.handleImgError(this)">
                 <div class="vision-card-gradient"></div>
 
@@ -1784,7 +1938,7 @@ class NetflixApp {
 
             card.innerHTML = `
                 <div class="top10-rank-pill">#${rank}</div>
-                <img class="mini-poster" src="${posterSrc}" alt="${item.title}" loading="lazy" referrerpolicy="no-referrer"
+                <img class="mini-poster" src="${posterSrc}" alt="${item.title}" loading="lazy" decoding="async" referrerpolicy="no-referrer"
                      data-id="${item.id}" data-title="${encodeURIComponent(item.title)}" data-year="${item.year || ''}" onerror="window.handleImgError(this)">
                 <div class="mini-card-gradient"></div>
                 <div class="mini-card-info">
@@ -1810,7 +1964,7 @@ class NetflixApp {
             const typeLabel = item.type === 'series' ? 'SERIES' : 'FILM';
 
             card.innerHTML = `
-                <img class="mini-poster" src="${posterSrc}" alt="${item.title}" loading="lazy" referrerpolicy="no-referrer"
+                <img class="mini-poster" src="${posterSrc}" alt="${item.title}" loading="lazy" decoding="async" referrerpolicy="no-referrer"
                      data-id="${item.id}" data-title="${encodeURIComponent(item.title)}" data-year="${item.year || ''}" onerror="window.handleImgError(this)">
                 <div class="mini-card-gradient"></div>
                 <div class="mini-card-info">
@@ -1866,7 +2020,7 @@ class NetflixApp {
                 : (item.duration || '2h 10m');
 
             card.innerHTML = `
-                <img class="card-poster" src="${posterSrc}" alt="${item.title}" loading="lazy" referrerpolicy="no-referrer"
+                <img class="card-poster" src="${posterSrc}" alt="${item.title}" loading="lazy" decoding="async" referrerpolicy="no-referrer"
                      data-id="${item.id}" data-title="${encodeURIComponent(item.title)}" data-year="${item.year || ''}" onerror="window.handleImgError(this)">
                 <div class="vision-card-gradient"></div>
 
@@ -2534,6 +2688,16 @@ class NetflixApp {
         }
 
         const watchlistBtn = document.getElementById('dialog-watchlist-btn');
+        const watchlistText = document.getElementById('dialog-watchlist-text');
+        if (watchlistText) {
+            try {
+                const list = JSON.parse(localStorage.getItem(this.watchlistKey) || '[]');
+                const exists = list.some(m => m && m.id === media.id);
+                watchlistText.textContent = exists ? '✓ In My List' : '+ My List';
+            } catch (e) {
+                watchlistText.textContent = '+ My List';
+            }
+        }
         if (watchlistBtn) {
             watchlistBtn.onclick = (e) => {
                 if (e) e.stopPropagation();
@@ -2762,7 +2926,6 @@ class NetflixApp {
     }
 
     setupRailArrows() {
-        // Support both old posters-rail-container and new spatial-section toggle buttons
         document.querySelectorAll('.spatial-section').forEach(section => {
             const rail = section.querySelector('.spatial-card-row');
             const prevBtn = section.querySelector('.rail-toggle-btn.prev');
@@ -2771,27 +2934,14 @@ class NetflixApp {
             if (rail && prevBtn) {
                 prevBtn.onclick = (e) => {
                     e.stopPropagation();
-                    rail.scrollBy({ left: -680, behavior: 'smooth' });
+                    rail.scrollBy({ left: -680, behavior: this.getScrollBehavior() });
                 };
             }
             if (rail && nextBtn) {
                 nextBtn.onclick = (e) => {
                     e.stopPropagation();
-                    rail.scrollBy({ left: 680, behavior: 'smooth' });
+                    rail.scrollBy({ left: 680, behavior: this.getScrollBehavior() });
                 };
-            }
-        });
-
-        document.querySelectorAll('.posters-rail-container').forEach(container => {
-            const rail = container.querySelector('.posters-rail');
-            const leftBtn = container.querySelector('.rail-arrow.left');
-            const rightBtn = container.querySelector('.rail-arrow.right');
-
-            if (rail && leftBtn) {
-                leftBtn.onclick = () => rail.scrollBy({ left: -600, behavior: 'smooth' });
-            }
-            if (rail && rightBtn) {
-                rightBtn.onclick = () => rail.scrollBy({ left: 600, behavior: 'smooth' });
             }
         });
     }
@@ -2799,53 +2949,158 @@ class NetflixApp {
     setupTVRemoteNavigation() {
         window.addEventListener('keydown', (e) => {
             if (window.netflixPlayer?.isOpen()) return;
-            const searchOverlay = document.getElementById('search-overlay');
-            if (searchOverlay && !searchOverlay.classList.contains('hidden')) return;
 
-            const current = document.activeElement;
-            const isCard = current?.classList?.contains('poster-card') || current?.classList?.contains('top10-card');
+            // Ignore when typing inside search inputs
+            const active = document.activeElement;
+            if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT')) {
+                return;
+            }
+
+            const infoModal = document.getElementById('info-modal');
+            if (infoModal && !infoModal.classList.contains('hidden')) return;
+
+            const trailerModal = document.getElementById('trailer-modal');
+            if (trailerModal && !trailerModal.classList.contains('hidden')) return;
+
+            const cardSelector = '.vision-mini-card, .vision-card-portrait';
+            const isCard = active?.matches?.(cardSelector);
+            const isNavTab = active?.classList?.contains('top-nav-tab');
+            const isHeroBtn = active?.closest?.('.hero-card-buttons') || active?.id === 'hero-billboard';
+
+            if (isNavTab) {
+                if (e.key === 'ArrowRight') {
+                    e.preventDefault();
+                    const nextTab = active.nextElementSibling;
+                    if (nextTab && nextTab.classList.contains('top-nav-tab')) nextTab.focus();
+                } else if (e.key === 'ArrowLeft') {
+                    e.preventDefault();
+                    const prevTab = active.previousElementSibling;
+                    if (prevTab && prevTab.classList.contains('top-nav-tab')) prevTab.focus();
+                } else if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    const heroPlay = document.getElementById('hero-play-button');
+                    const heroSection = document.getElementById('section-hero');
+                    if (heroPlay && heroSection && !heroSection.classList.contains('hidden')) {
+                        heroPlay.focus();
+                    } else {
+                        const firstVisibleCard = document.querySelector(`.spatial-section:not(.hidden) ${cardSelector}`);
+                        firstVisibleCard?.focus();
+                    }
+                } else if (e.key === 'Enter') {
+                    e.preventDefault();
+                    active.click();
+                }
+                return;
+            }
+
+            if (isHeroBtn && e.key === 'ArrowDown') {
+                e.preventDefault();
+                const firstRailCard = document.querySelector(`.spatial-section:not(#section-hero):not(.hidden) ${cardSelector}`);
+                if (firstRailCard) {
+                    firstRailCard.focus();
+                    firstRailCard.scrollIntoView({ behavior: this.getScrollBehavior(), block: 'center', inline: 'nearest' });
+                }
+                return;
+            }
+
+            if (isHeroBtn && e.key === 'ArrowUp') {
+                e.preventDefault();
+                (document.querySelector('.top-nav-tab.active') || document.querySelector('.top-nav-tab'))?.focus();
+                return;
+            }
 
             if (!isCard) return;
 
             if (e.key === 'ArrowRight') {
                 e.preventDefault();
-                const next = current.nextElementSibling;
-                if (next && (next.classList.contains('poster-card') || next.classList.contains('top10-card'))) {
+                const next = active.nextElementSibling;
+                if (next && next.matches(cardSelector)) {
                     next.focus();
-                    next.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+                    next.scrollIntoView({ behavior: this.getScrollBehavior(), block: 'nearest', inline: 'center' });
                 }
             } else if (e.key === 'ArrowLeft') {
                 e.preventDefault();
-                const prev = current.previousElementSibling;
-                if (prev && (prev.classList.contains('poster-card') || prev.classList.contains('top10-card'))) {
+                const prev = active.previousElementSibling;
+                if (prev && prev.matches(cardSelector)) {
                     prev.focus();
-                    prev.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+                    prev.scrollIntoView({ behavior: this.getScrollBehavior(), block: 'nearest', inline: 'center' });
                 }
             } else if (e.key === 'ArrowDown') {
                 e.preventDefault();
-                const currentRow = current.closest('.tv-row');
-                const nextRow = currentRow?.nextElementSibling;
-                const firstCardInNext = nextRow?.querySelector('.poster-card, .top10-card');
+                const currentSection = active.closest('.spatial-section');
+                let nextSection = currentSection?.nextElementSibling;
+                while (nextSection && (!nextSection.classList.contains('spatial-section') || nextSection.classList.contains('hidden'))) {
+                    nextSection = nextSection.nextElementSibling;
+                }
+                const firstCardInNext = nextSection?.querySelector(cardSelector);
                 if (firstCardInNext) {
                     firstCardInNext.focus();
-                    firstCardInNext.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    firstCardInNext.scrollIntoView({ behavior: this.getScrollBehavior(), block: 'center', inline: 'nearest' });
                 }
             } else if (e.key === 'ArrowUp') {
                 e.preventDefault();
-                const currentRow = current.closest('.tv-row');
-                const prevRow = currentRow?.previousElementSibling;
-                const firstCardInPrev = prevRow?.querySelector('.poster-card, .top10-card');
-                if (firstCardInPrev) {
-                    firstCardInPrev.focus();
-                    firstCardInPrev.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                const currentSection = active.closest('.spatial-section');
+                let prevSection = currentSection?.previousElementSibling;
+                while (prevSection && (!prevSection.classList.contains('spatial-section') || prevSection.classList.contains('hidden'))) {
+                    prevSection = prevSection.previousElementSibling;
+                }
+                if (prevSection && prevSection.id === 'section-hero') {
+                    const playBtn = document.getElementById('hero-play-button');
+                    playBtn?.focus();
+                    prevSection.scrollIntoView({ behavior: this.getScrollBehavior(), block: 'start' });
+                } else if (prevSection) {
+                    const firstCardInPrev = prevSection.querySelector(cardSelector);
+                    if (firstCardInPrev) {
+                        firstCardInPrev.focus();
+                        firstCardInPrev.scrollIntoView({ behavior: this.getScrollBehavior(), block: 'center', inline: 'nearest' });
+                    }
                 } else {
-                    document.getElementById('hero-play-button')?.focus();
+                    (document.querySelector('.top-nav-tab.active') || document.querySelector('.top-nav-tab'))?.focus();
                 }
             }
         });
     }
 
+    filterByCountry(country) {
+        const topHeader = document.getElementById('vision-top-header');
+        if (topHeader) topHeader.classList.remove('hidden');
+
+        document.querySelectorAll('.glass-pill').forEach(p => {
+            p.classList.toggle('active', p.dataset.country === country);
+        });
+
+        this.currentCountry = country;
+        this.currentGenre = 'all';
+        this.currentYear = 'all';
+        this.displayedCount = 30;
+        this.applyFilterAndSort();
+
+        if (country === 'Malaysia') {
+            this.fetchMalaysiaCatalog();
+        }
+    }
+
+    filterByGenre(genre) {
+        const topHeader = document.getElementById('vision-top-header');
+        if (topHeader) topHeader.classList.remove('hidden');
+
+        document.querySelectorAll('.glass-pill').forEach(p => {
+            p.classList.toggle('active', p.dataset.genre === genre);
+        });
+
+        this.currentGenre = genre;
+        this.currentCountry = 'all';
+        this.currentYear = 'all';
+        this.displayedCount = 30;
+        this.applyFilterAndSort();
+
+        if (genre && genre !== 'all') {
+            this.fetchGenreCatalog(genre);
+        }
+    }
+
     navigateToView(view) {
+        this.activeView = view;
         document.querySelectorAll('.nav-pill, .menu-item, .bottom-nav-item, .top-nav-tab').forEach(m => {
             m.classList.toggle('active', m.getAttribute('data-view') === view);
         });
@@ -2859,18 +3114,20 @@ class NetflixApp {
         }
 
         if (view === 'atoz') {
+            if (topHeader) topHeader.classList.add('hidden');
             this.browseAtoZ('all');
         } else if (view === 'movies') {
             if (topHeader) topHeader.classList.remove('hidden');
             this.currentGenre = 'all';
+            this.currentCountry = 'all';
             this.filterByType('movie');
         } else if (view === 'series') {
             if (topHeader) topHeader.classList.remove('hidden');
             this.currentGenre = 'all';
+            this.currentCountry = 'all';
             this.filterByType('series');
-        } else if (view === 'games') {
-            if (topHeader) topHeader.classList.add('hidden');
-            this.filterByGenre('Animation');
+        } else if (view === 'malaysia') {
+            this.filterByCountry('Malaysia');
         } else if (view === 'recent') {
             if (topHeader) topHeader.classList.add('hidden');
             this.filterRecentlyAdded();
@@ -2878,23 +3135,26 @@ class NetflixApp {
             if (topHeader) topHeader.classList.add('hidden');
             if (filteredSection) filteredSection.classList.add('hidden');
             document.querySelectorAll('.spatial-section:not(#filtered-view-section)').forEach(sec => sec.classList.remove('hidden'));
-            document.getElementById('section-new-popular')?.scrollIntoView({ behavior: 'smooth' });
+            document.getElementById('section-new-popular')?.scrollIntoView({ behavior: this.getScrollBehavior() });
         } else if (view === 'languages') {
             if (topHeader) topHeader.classList.remove('hidden');
             if (filteredSection) filteredSection.classList.add('hidden');
             document.querySelectorAll('.spatial-section:not(#filtered-view-section)').forEach(sec => sec.classList.remove('hidden'));
-            document.getElementById('country-pill-track')?.scrollIntoView({ behavior: 'smooth' });
+            document.getElementById('country-pill-track')?.scrollIntoView({ behavior: this.getScrollBehavior() });
         } else if (view === 'watchlist' || view === 'watchlater') {
             if (topHeader) topHeader.classList.add('hidden');
             this.openWatchlistModal();
         } else {
+            this.currentGenre = 'all';
+            this.currentCountry = 'all';
+            this.currentYear = 'all';
             if (topHeader) topHeader.classList.add('hidden');
             if (filteredSection) filteredSection.classList.add('hidden');
             const regularSections = document.querySelectorAll('.spatial-section:not(#filtered-view-section)');
             regularSections.forEach(sec => sec.classList.remove('hidden'));
             const mainContainer = document.getElementById('vision-main-content');
-            if (mainContainer) mainContainer.scrollTo({ top: 0, behavior: 'smooth' });
-            window.scrollTo({ top: 0, behavior: 'smooth' });
+            if (mainContainer) mainContainer.scrollTo({ top: 0, behavior: this.getScrollBehavior() });
+            window.scrollTo({ top: 0, behavior: this.getScrollBehavior() });
         }
 
         if (typeof this.closeMobileDrawer === 'function') {
@@ -2906,6 +3166,11 @@ class NetflixApp {
         // 1. Profile Dropdown Toggle
         const profileTrigger = document.getElementById('nav-profile-trigger');
         const profileDropdown = document.getElementById('nav-profile-dropdown');
+        const closeProfileDropdown = () => {
+            profileTrigger?.classList.remove('open');
+            profileDropdown?.classList.add('hidden');
+        };
+
         if (profileTrigger && profileDropdown) {
             profileTrigger.onclick = (e) => {
                 e.stopPropagation();
@@ -2915,8 +3180,7 @@ class NetflixApp {
 
             document.addEventListener('click', (e) => {
                 if (!profileTrigger.contains(e.target)) {
-                    profileTrigger.classList.remove('open');
-                    profileDropdown.classList.add('hidden');
+                    closeProfileDropdown();
                 }
             });
         }
@@ -2925,7 +3189,9 @@ class NetflixApp {
         if (menuWatchlist) {
             menuWatchlist.onclick = (e) => {
                 e.preventDefault();
-                this.openWatchlistModal();
+                e.stopPropagation();
+                closeProfileDropdown();
+                this.navigateToView('watchlist');
             };
         }
 
@@ -2933,7 +3199,9 @@ class NetflixApp {
         if (menuMalaysia) {
             menuMalaysia.onclick = (e) => {
                 e.preventDefault();
-                this.filterByCountry('Malaysia');
+                e.stopPropagation();
+                closeProfileDropdown();
+                this.navigateToView('malaysia');
             };
         }
 
@@ -2941,11 +3209,72 @@ class NetflixApp {
         if (menuAtoz) {
             menuAtoz.onclick = (e) => {
                 e.preventDefault();
-                this.browseAtoZ('all');
+                e.stopPropagation();
+                closeProfileDropdown();
+                this.navigateToView('atoz');
             };
         }
 
-        // 2. Center Pill Tabs (Home, Shows, Movies, Games, My Netflix)
+        const menuSurprise = document.getElementById('menu-item-surprise');
+        if (menuSurprise) {
+            menuSurprise.onclick = (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                closeProfileDropdown();
+                this.openRandomSurprise();
+            };
+        }
+
+        const menuRefresh = document.getElementById('menu-item-refresh');
+        if (menuRefresh) {
+            menuRefresh.onclick = async (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                closeProfileDropdown();
+                this.showToast('🔄 Mengemas kini katalog filem terkini...');
+                await this.fetchLiveCinemetaCatalogs();
+                this.showToast('✓ Katalog terkini berjaya dimuatkan');
+            };
+        }
+
+        const menuLiteMode = document.getElementById('menu-item-litemode');
+        if (menuLiteMode) {
+            menuLiteMode.onclick = (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                closeProfileDropdown();
+                this.toggleLiteMode();
+            };
+        }
+
+        // Quick right-side navbar buttons (Lite Mode & Random Surprise)
+        const liteBtn = document.getElementById('lite-mode-toggle-btn');
+        if (liteBtn) {
+            liteBtn.onclick = (e) => {
+                e.preventDefault();
+                this.toggleLiteMode();
+            };
+        }
+
+        const surpriseBtn = document.getElementById('nav-surprise-btn');
+        if (surpriseBtn) {
+            surpriseBtn.onclick = (e) => {
+                e.preventDefault();
+                this.openRandomSurprise();
+            };
+        }
+
+        const navFullscreenBtn = document.getElementById('nav-fullscreen-btn');
+        if (navFullscreenBtn) {
+            navFullscreenBtn.onclick = (e) => {
+                e.preventDefault();
+                if (window.devflixFullscreen) {
+                    window.devflixFullscreen.toggle(document.documentElement);
+                }
+            };
+        }
+
+        // 2. Center Pill Tabs (Home, Movies, Series, Malaysia, A-Z, My List)
         document.querySelectorAll('.top-nav-tab').forEach(tab => {
             tab.onclick = (e) => {
                 e.preventDefault();
@@ -3158,7 +3487,7 @@ class NetflixApp {
 
                 // Render local matches or modern searching spinner immediately (NO PREMATURE 'NOT FOUND')
                 renderResults(localMatches, localMatches.length === 0);
-                filteredSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                filteredSection.scrollIntoView({ behavior: this.getScrollBehavior(), block: 'start' });
 
                 // Direct Client-Side Multi-Catalog Search (100% Standalone - No PHP Required!)
                 try {
@@ -3278,7 +3607,7 @@ class NetflixApp {
                 filteredGrid.appendChild(card);
             });
         }
-        filteredSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        filteredSection.scrollIntoView({ behavior: this.getScrollBehavior(), block: 'start' });
     }
 
     filterRecentlyAdded() {
@@ -3334,7 +3663,7 @@ class NetflixApp {
             });
         }
 
-        filteredSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        filteredSection.scrollIntoView({ behavior: this.getScrollBehavior(), block: 'start' });
     }
 
     setupInfoModal() {
@@ -3356,32 +3685,96 @@ class NetflixApp {
     }
 
     toggleWatchlist(media) {
+        if (!media || !media.id) return;
         try {
             let list = JSON.parse(localStorage.getItem(this.watchlistKey) || '[]');
-            const idx = list.findIndex(m => m.id === media.id);
+            const idx = list.findIndex(m => m && m.id === media.id);
             const text = document.getElementById('dialog-watchlist-text');
             if (idx >= 0) {
                 list.splice(idx, 1);
                 if (text) text.textContent = '+ My List';
+                this.showToast(`Dibuang dari My List: ${media.title}`);
             } else {
-                list.push(media);
+                list.unshift(media);
                 if (text) text.textContent = '✓ In My List';
+                this.showToast(`✓ Ditambah ke My List: ${media.title}`);
             }
             localStorage.setItem(this.watchlistKey, JSON.stringify(list));
+
+            // Refresh My List view immediately if currently open
+            if (this.activeView === 'watchlist' || this.activeView === 'watchlater') {
+                this.openWatchlistModal();
+            }
         } catch (e) {}
     }
 
     openWatchlistModal() {
         try {
             const list = JSON.parse(localStorage.getItem(this.watchlistKey) || '[]');
-            const overlay = document.getElementById('search-overlay');
-            const resultsGrid = document.getElementById('search-results-grid');
-            if (overlay && resultsGrid) {
-                overlay.classList.remove('hidden');
-                const input = document.getElementById('search-input-field');
-                if (input) input.placeholder = `My List (${list.length} titles)`;
-                this.renderStandardRail(list.length > 0 ? list : this.allTitles.slice(0, 10), resultsGrid);
+            const filteredSection = document.getElementById('filtered-view-section');
+            const filteredGrid = document.getElementById('filtered-grid');
+            const filteredTitle = document.getElementById('filtered-view-title');
+            const filteredCount = document.getElementById('filtered-count');
+            const loadMoreBtn = document.getElementById('load-more-btn');
+            const regularSections = document.querySelectorAll('.spatial-section:not(#filtered-view-section)');
+
+            regularSections.forEach(sec => sec.classList.add('hidden'));
+            if (filteredSection) filteredSection.classList.remove('hidden');
+            if (loadMoreBtn) loadMoreBtn.style.display = 'none';
+
+            if (filteredTitle) filteredTitle.textContent = '📑 My List & Watchlist';
+            if (filteredCount) filteredCount.textContent = `${list.length} saved title${list.length === 1 ? '' : 's'}`;
+
+            if (filteredGrid) {
+                filteredGrid.innerHTML = '';
+                if (list.length === 0) {
+                    filteredGrid.innerHTML = `
+                        <div style="grid-column: 1/-1; text-align: center; padding: 3.5rem 1rem; color: var(--text-muted);">
+                            <p style="font-size: 1.15rem; font-weight: 700; color: #ffffff;">Senarai My List anda masih kosong</p>
+                            <p style="font-size: 0.9rem; margin-top: 0.5rem;">Klik mana-mana filem atau drama dan tekan butang <b>+ My List</b> untuk simpan di sini.</p>
+                        </div>
+                    `;
+                } else {
+                    list.forEach(item => {
+                        if (!item) return;
+                        const card = document.createElement('div');
+                        card.className = 'vision-mini-card';
+                        card.tabIndex = 0;
+                        card.style.flex = 'unset';
+                        card.style.width = '100%';
+                        card.style.minWidth = '0';
+                        card.style.height = '270px';
+                        const posterSrc = getBestPosterUrl(item);
+                        const typeLabel = item.type === 'series' ? 'SERIES' : 'FILM';
+
+                        card.innerHTML = `
+                            <button class="watchlist-remove-badge" title="Remove from My List" aria-label="Remove from My List">&times;</button>
+                            <img class="mini-poster" src="${posterSrc}" alt="${item.title}" loading="lazy" decoding="async" referrerpolicy="no-referrer"
+                                 data-id="${item.id}" data-title="${encodeURIComponent(item.title)}" data-year="${item.year || ''}" onerror="window.handleImgError(this)">
+                            <div class="mini-card-gradient"></div>
+                            <div class="mini-card-info">
+                                <span class="tag">${typeLabel}</span>
+                                <h4 class="title">${item.title}</h4>
+                                <span class="genre">${item.match || '98% Match'} • ${item.year || ''}</span>
+                            </div>
+                        `;
+
+                        const removeBtn = card.querySelector('.watchlist-remove-badge');
+                        if (removeBtn) {
+                            removeBtn.onclick = (e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                this.toggleWatchlist(item);
+                            };
+                        }
+
+                        this.attachCardInteractions(card, item);
+                        filteredGrid.appendChild(card);
+                    });
+                }
             }
+
+            filteredSection?.scrollIntoView({ behavior: this.getScrollBehavior(), block: 'start' });
         } catch (e) {}
     }
 }

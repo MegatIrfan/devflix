@@ -7,10 +7,10 @@
     <meta name="description" content="Watch movies and TV series with an authentic DevFlix spatial glass TV app interface.">
     <!-- Referrer Policy -->
     <meta name="referrer" content="origin-when-cross-origin">
-    <!-- Geist Font Family -->
+    <!-- Geist Font Family (Optimized weights for fast load & low RAM) -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="css/style.css">
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#0a0a0c">
@@ -97,17 +97,9 @@
                             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
                             <span>Recently Added</span>
                         </a>
-                        <a class="nav-pill" id="nav-watchlater" data-view="watchlater">
-                            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
-                            <span>Watch Later</span>
-                        </a>
-                        <a class="nav-pill" id="nav-downloads" data-view="downloads">
-                            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                            <span>Downloads</span>
-                        </a>
-                        <a class="nav-pill" id="nav-account" data-view="account">
-                            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-                            <span>My Account</span>
+                        <a class="nav-pill" id="nav-malaysia-side" data-view="malaysia">
+                            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+                            <span>Cinema Malaysia</span>
                         </a>
                     </nav>
                 </div>
@@ -159,13 +151,23 @@
                             </div>
                             <div class="profile-menu-divider"></div>
                             <button class="profile-menu-item" id="menu-item-watchlist">
-                                <span>📑 My List & Watchlist</span>
+                                <span>📑 My List &amp; Watchlist</span>
                             </button>
                             <button class="profile-menu-item" id="menu-item-malaysia">
                                 <span>🇲🇾 Cinema Malaysia</span>
                             </button>
                             <button class="profile-menu-item" id="menu-item-atoz">
                                 <span>🔤 All Movies (A - Z)</span>
+                            </button>
+                            <button class="profile-menu-item" id="menu-item-surprise">
+                                <span>🎲 Surprise Me (Random)</span>
+                            </button>
+                            <button class="profile-menu-item" id="menu-item-refresh">
+                                <span>🔄 Refresh Catalog</span>
+                            </button>
+                            <div class="profile-menu-divider"></div>
+                            <button class="profile-menu-item" id="menu-item-litemode">
+                                <span id="menu-litemode-label">⚡ TV Lite Mode: OFF</span>
                             </button>
                         </div>
                     </div>
@@ -174,22 +176,39 @@
                     <div class="nav-pill-center-bar">
                         <!-- Search Box / Trigger -->
                         <div class="nav-search-wrapper" id="nav-search-wrapper">
-                            <button class="nav-search-btn" id="nav-search-btn" title="Search Movies & Shows" aria-label="Search">
+                            <button class="nav-search-btn" id="nav-search-btn" title="Search Movies &amp; Shows" aria-label="Search">
                                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
                                     <circle cx="11" cy="11" r="7.5"/>
                                     <line x1="21" y1="21" x2="16.5" y2="16.5"/>
                                 </svg>
                             </button>
-                            <input type="text" id="top-search-input" class="top-search-input hidden" placeholder="Titles, people, genres..." autocomplete="off">
+                            <input type="text" id="top-search-input" class="top-search-input hidden" placeholder="Titles, genres, year..." autocomplete="off">
                             <button class="top-search-close hidden" id="top-search-close" title="Clear Search">&times;</button>
                         </div>
 
                         <!-- Pill Tabs -->
-                        <a class="top-nav-tab active" data-view="home" id="topnav-home">Home</a>
-                        <a class="top-nav-tab" data-view="series" id="topnav-shows">Shows</a>
-                        <a class="top-nav-tab" data-view="movies" id="topnav-movies">Movies</a>
-                        <a class="top-nav-tab" data-view="games" id="topnav-games">Games</a>
-                        <a class="top-nav-tab" data-view="watchlist" id="topnav-mylist">My List</a>
+                        <a class="top-nav-tab active" data-view="home" id="topnav-home" tabindex="0">Home</a>
+                        <a class="top-nav-tab" data-view="movies" id="topnav-movies" tabindex="0">Movies</a>
+                        <a class="top-nav-tab" data-view="series" id="topnav-shows" tabindex="0">Series</a>
+                        <a class="top-nav-tab" data-view="malaysia" id="topnav-malaysia" tabindex="0">🇲🇾 Malaysia</a>
+                        <a class="top-nav-tab" data-view="atoz" id="topnav-atoz" tabindex="0">A - Z</a>
+                        <a class="top-nav-tab" data-view="watchlist" id="topnav-mylist" tabindex="0">My List</a>
+                    </div>
+
+                    <!-- Right: Quick Fullscreen, Lite Mode (1GB RAM Saver) & Surprise Me -->
+                    <div class="nav-right-actions">
+                        <button class="nav-action-pill" id="nav-surprise-btn" title="Pick a Random Movie">
+                            <span>🎲</span>
+                            <span class="nav-action-label">Random</span>
+                        </button>
+                        <button class="nav-action-pill" id="nav-fullscreen-btn" title="Toggle Fullscreen TV Mode">
+                            <span>⛶</span>
+                            <span id="nav-fullscreen-text" class="nav-action-label">Fullscreen</span>
+                        </button>
+                        <button class="nav-action-pill lite-toggle-pill" id="lite-mode-toggle-btn" title="Toggle TV Lite Mode (Low RAM / Fast Performance)">
+                            <span>⚡</span>
+                            <span id="lite-mode-btn-text">Lite: OFF</span>
+                        </button>
                     </div>
                 </nav>
 
@@ -302,14 +321,6 @@
                                     <span class="badge-age-clean" id="hero-age-clean">TV-MA</span>
                                 </div>
 
-                                <div class="hero-meta-badges hidden" id="legacy-meta-badges">
-                                    <span class="badge-match" id="hero-match">98% Match</span>
-                                    <span class="badge-year" id="hero-year">2025</span>
-                                    <span class="badge-seasons" id="hero-duration">3 seasons</span>
-                                    <span class="badge-genre" id="hero-genres">Thriller</span>
-                                    <span id="hero-age">TV-MA</span>
-                                </div>
-
                                 <p class="hero-description-text" id="hero-overview">
                                     Hundreds of cash-strapped players accept a strange invitation to compete in children's games with deadly high stakes.
                                 </p>
@@ -337,9 +348,6 @@
                                 <span class="dot"></span>
                             </div>
                         </div>
-
-                        <!-- Hidden side container hook to maintain compatibility -->
-                        <div id="featured-side-posters" style="display:none;"></div>
                     </div>
                 </section>
 
@@ -638,11 +646,17 @@
         </div>
     </div>
 
-    <!-- SEAMLESS FULLSCREEN TV STREAMING PLAYER -->
+    <!-- SEAMLESS FULLSCREEN TV STREAMING PLAYER (100% EDGE-TO-EDGE + AUTO-HIDE BAR) -->
     <div class="tv-player-view hidden" id="tv-player">
-        <div class="player-tv-bar">
-            <div class="player-back-nav" id="player-back-nav">
-                <button class="player-back-btn" title="Back to DevFlix">
+        <!-- Invisible top-edge hover zone + subtle corner button to wake top bar on Smart TV -->
+        <div class="player-top-wake-zone" id="player-top-wake-zone"></div>
+        <button class="player-wake-pill hidden" id="player-wake-pill" title="Show Player Menu &amp; Controls">
+            ☰ Menu / Server
+        </button>
+
+        <div class="player-tv-bar" id="player-tv-bar">
+            <div class="player-back-nav" id="player-back-nav" tabindex="0" role="button" aria-label="Back to DevFlix">
+                <button class="player-back-btn" title="Back to DevFlix" tabindex="-1">
                     <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="15 18 9 12 15 6"/></svg>
                 </button>
                 <div>
@@ -653,9 +667,9 @@
 
             <div class="player-quick-tools">
                 <!-- Ad Shield Active Indicator -->
-                <div class="adshield-badge" id="adshield-status" title="AdShield Aktif: Anti-Redirect & Anti-Framebusting dihidupkan">
+                <div class="adshield-badge" id="adshield-status" title="AdShield Aktif: Anti-Redirect &amp; Anti-Framebusting dihidupkan">
                     <span class="adshield-dot"></span>
-                    <span class="adshield-text" id="adshield-label">🛡️ Ad Shield: Active</span>
+                    <span class="adshield-text" id="adshield-label">🛡️ Ad Shield</span>
                 </div>
 
                 <!-- TV Episode Selector if Series -->
@@ -666,9 +680,14 @@
                 </div>
 
                 <!-- Subtitle Search Button -->
-                <button class="tv-ep-picker-btn" id="player-subtitle-search-btn" title="Search Subtitles (OpenSubtitles & SubDL)">
+                <button class="tv-ep-picker-btn" id="player-subtitle-search-btn" title="Search Subtitles (OpenSubtitles &amp; SubDL)">
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:middle;margin-right:3px;"><rect x="2" y="4" width="20" height="16" rx="2"/><line x1="6" y1="15" x2="8" y2="15"/><line x1="10" y1="15" x2="14" y2="15"/><line x1="16" y1="15" x2="18" y2="15"/><line x1="6" y1="11" x2="12" y2="11"/><line x1="14" y1="11" x2="18" y2="11"/></svg>
-                    Subtitles (CC)
+                    Subtitles
+                </button>
+
+                <!-- Live Subtitle Sync Button (Visible anytime to adjust timing on Server 4 & others) -->
+                <button class="tv-ep-picker-btn hidden" id="player-sub-sync-toggle-btn" title="Laraskan Masa / Sync Subtitle Secara Live">
+                    ⏱️ Sync Sub
                 </button>
 
                 <!-- Server Quality Switcher -->
@@ -677,27 +696,59 @@
                 <!-- Next Server Button if current is buffering -->
                 <button class="tv-ep-picker-btn" id="player-next-server-btn" title="Switch to Backup Server">⚡ Next Server</button>
 
-                <button class="player-back-btn" id="player-fullscreen-btn" title="Fullscreen">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                <!-- Large Easy-Click TV Fullscreen Button -->
+                <button class="tv-ep-picker-btn player-fs-pill" id="player-fullscreen-btn" title="Toggle Fullscreen">
+                    <span id="player-fs-label">⛶ Fullscreen</span>
+                </button>
+
+                <!-- Hide Top Bar Immediately for Pure Fullscreen Video -->
+                <button class="tv-ep-picker-btn" id="player-hide-bar-btn" title="Sembunyikan Bar Atas">
+                    ▲ Hide
                 </button>
             </div>
         </div>
 
-        <div class="player-frame-wrapper" style="position:relative;width:100%;height:100%;">
+        <div class="player-frame-wrapper">
             <iframe id="player-screen-iframe" 
-                    allow="autoplay; fullscreen; encrypted-media; picture-in-picture" 
+                    allow="autoplay; fullscreen *; encrypted-media; picture-in-picture" 
                     allowfullscreen 
+                    webkitallowfullscreen 
+                    mozallowfullscreen 
                     referrerpolicy="no-referrer-when-downgrade">
             </iframe>
 
+            <!-- FLOATING LIVE SUBTITLE SYNC MINI-BAR (NON-INTRUSIVE AT TOP, SO YOU SEE SUBTITLES LIVE AT BOTTOM) -->
+            <div id="player-sub-sync-bar" class="sub-sync-floating-bar hidden">
+                <div class="sub-sync-row">
+                    <span class="sub-sync-title" id="sub-sync-status-badge">⏱️ Sync:</span>
+                    <button class="sub-sync-btn" id="sub-reset-zero-btn" title="Reset Jam Subtitle ke 00:00 (Tekan bila movie baru bermula)">🔄 0:00</button>
+                    <button class="sub-sync-btn" id="sub-offset-minus5" title="Cepatkan Subtitle 5 Saat">-5s</button>
+                    <button class="sub-sync-btn" id="sub-offset-minus05" title="Cepatkan Subtitle 0.5 Saat">-0.5s</button>
+                    <span class="sub-sync-readout" id="sub-offset-display">0.0s</span>
+                    <button class="sub-sync-btn" id="sub-offset-plus05" title="Lewatkan Subtitle 0.5 Saat">+0.5s</button>
+                    <button class="sub-sync-btn" id="sub-offset-plus5" title="Lewatkan Subtitle 5 Saat">+5s</button>
+                    <span class="sub-sync-sep">|</span>
+                    <button class="sub-sync-btn sub-sync-accent" id="sub-prev-cue-btn" title="Kunci ke Ayat Sebelumnya">⏮</button>
+                    <select id="sub-cue-picker" class="sub-cue-select" title="Pilih ayat yang pelakon sedang sebut sekarang untuk terus sync 100%">
+                        <option value="">🎯 Pilih Ayat Sekarang...</option>
+                    </select>
+                    <button class="sub-sync-btn sub-sync-accent" id="sub-next-cue-btn" title="Kunci ke Ayat Seterusnya">⏭</button>
+                    <span class="sub-sync-sep">|</span>
+                    <button class="sub-sync-btn" id="sub-pause-clock-btn" title="Pause / Sambung Masa Subtitle">⏸ Pause</button>
+                    <button class="sub-sync-btn sub-clock-pill" id="sub-jump-time-btn" title="Klik untuk Taip Masa Video Semasa (cth: 15:30)">00:00</button>
+                    <button class="sub-sync-btn" id="sub-fps-fix-btn" title="Tukar Nisbah FPS (Betulkan Subtitle Makin Lama Makin Lari)">FPS: Normal</button>
+                    <button class="sub-sync-close" id="sub-sync-close-btn" title="Tutup Bar Sync">✕</button>
+                </div>
+            </div>
+
             <!-- REAL-TIME SUBTITLE OVERLAY CONTAINER -->
             <div id="player-subtitle-overlay" class="hidden" style="position:absolute;bottom:70px;left:50%;transform:translateX(-50%);max-width:85%;text-align:center;pointer-events:none;z-index:20;">
-                <span id="player-subtitle-text" style="display:inline-block;background:rgba(0,0,0,0.75);color:#fff;font-size:1.45rem;font-weight:600;padding:4px 14px;border-radius:6px;line-height:1.4;text-shadow:0 2px 4px rgba(0,0,0,0.9);letter-spacing:0.3px;font-family:system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;"></span>
+                <span id="player-subtitle-text" style="display:inline-block;background:rgba(0,0,0,0.78);color:#fff;font-size:1.5rem;font-weight:600;padding:5px 16px;border-radius:8px;line-height:1.4;text-shadow:0 2px 4px rgba(0,0,0,0.95);letter-spacing:0.3px;font-family:system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;"></span>
             </div>
         </div>
 
         <!-- Subtitle Search & Injector Modal Dialog -->
-        <div id="player-subtitle-modal" class="hidden" style="position:fixed;inset:0;background:rgba(0,0,0,0.85);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);z-index:35000;display:flex;align-items:center;justify-content:center;padding:1rem;">
+        <div id="player-subtitle-modal" class="sub-modal-backdrop hidden" style="position:fixed;inset:0;background:rgba(0,0,0,0.88);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);z-index:35000;display:flex;align-items:center;justify-content:center;padding:1rem;">
             <div style="background:rgba(20,20,25,0.95);border:1px solid rgba(255,255,255,0.15);border-radius:18px;max-width:620px;width:100%;max-height:85vh;display:flex;flex-direction:column;box-shadow:0 30px 80px rgba(0,0,0,0.8);overflow:hidden;">
                 <!-- Header -->
                 <div style="padding:1.25rem 1.5rem;border-bottom:1px solid rgba(255,255,255,0.1);display:flex;align-items:center;justify-content:space-between;background:rgba(255,255,255,0.03);">
@@ -711,20 +762,32 @@
                     <button id="close-sub-modal-btn" style="background:rgba(255,255,255,0.1);border:none;color:#fff;width:34px;height:34px;border-radius:50%;cursor:pointer;display:flex;align-items:center;justify-content:center;font-size:1.1rem;transition:all 0.2s;">✕</button>
                 </div>
 
-                <!-- Search & Language Filter Bar -->
-                <div style="padding:1rem 1.5rem;display:flex;gap:0.75rem;border-bottom:1px solid rgba(255,255,255,0.08);">
-                    <input type="text" id="sub-search-input" placeholder="Search subtitle language (e.g. Malay, English, Indo)..." style="flex:1;background:rgba(255,255,255,0.07);border:1px solid rgba(255,255,255,0.15);border-radius:10px;padding:0.6rem 1rem;color:#fff;font-size:0.9rem;outline:none;">
-                    <select id="sub-lang-filter" style="background:#1b1b22;border:1px solid rgba(255,255,255,0.15);border-radius:10px;padding:0.6rem 0.8rem;color:#fff;font-size:0.9rem;outline:none;cursor:pointer;">
-                        <option value="all">🌐 All Languages</option>
-                        <option value="may">🇲🇾 Malay (Melayu)</option>
+                <!-- Search, Language Filter & Local Upload Bar -->
+                <div style="padding:0.9rem 1.5rem;display:flex;flex-wrap:wrap;gap:0.65rem;border-bottom:1px solid rgba(255,255,255,0.08);align-items:center;">
+                    <input type="text" id="sub-search-input" placeholder="Cari bahasa / versi (cth: Malay, WEBRip)..." style="flex:1;min-width:170px;background:rgba(255,255,255,0.07);border:1px solid rgba(255,255,255,0.15);border-radius:10px;padding:0.55rem 0.9rem;color:#fff;font-size:0.88rem;outline:none;">
+                    <select id="sub-lang-filter" style="background:#1b1b22;border:1px solid rgba(255,255,255,0.15);border-radius:10px;padding:0.55rem 0.75rem;color:#fff;font-size:0.88rem;outline:none;cursor:pointer;">
+                        <option value="all">🌐 Semua Bahasa</option>
+                        <option value="may" selected>🇲🇾 Malay (Melayu)</option>
                         <option value="ind">🇮🇩 Indonesian</option>
-                        <option value="eng" selected>🇬🇧 English</option>
+                        <option value="eng">🇬🇧 English</option>
                         <option value="zho">🇨🇳 Chinese</option>
                         <option value="jpn">🇯🇵 Japanese</option>
                         <option value="kor">🇰🇷 Korean</option>
                         <option value="spa">🇪🇸 Spanish</option>
                         <option value="ara">🇸🇦 Arabic</option>
                     </select>
+                    <label for="sub-local-file-input" style="background:rgba(255,255,255,0.12);border:1px solid rgba(255,255,255,0.22);border-radius:10px;padding:0.52rem 0.8rem;color:#fff;font-size:0.82rem;font-weight:600;cursor:pointer;white-space:nowrap;">
+                        📂 Upload .SRT
+                    </label>
+                    <input type="file" id="sub-local-file-input" accept=".srt,.vtt" class="hidden">
+                    <button id="sub-disable-btn" class="hidden" style="background:rgba(229,9,20,0.22);border:1px solid rgba(229,9,20,0.5);border-radius:10px;padding:0.52rem 0.75rem;color:#ff8080;font-size:0.82rem;font-weight:700;cursor:pointer;white-space:nowrap;">
+                        🚫 Off
+                    </button>
+                </div>
+
+                <!-- Server 4 Sync Tip Banner -->
+                <div style="padding:0.6rem 1.5rem;background:rgba(70,211,105,0.1);border-bottom:1px solid rgba(70,211,105,0.2);font-size:0.79rem;color:#9ef0b3;line-height:1.4;">
+                    ⚡ <b>Tip Server 4:</b> Matikan CC asal dalam player Server 4 jika tidak sync, pilih versi bertanda <b>⭐ Best Sync (WEB)</b> di bawah, dan guna bar <b>⏱️ Sync Sub</b> (<code>-0.5s</code> / <code>+0.5s</code> / <code>Ayat ⏭</code>) untuk tepat 100%.
                 </div>
 
                 <!-- Subtitle Results List -->

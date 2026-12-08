@@ -31,16 +31,21 @@
         return nativeAlert.apply(this, arguments);
     };
 
-    // 3. Prevent rogue blur traps & popunder tab hijacks
+    // 3. Prevent rogue external popunder tab hijacks WITHOUT stealing focus from our own video player iframe!
+    // (Stealing focus with window.focus() when clicking inside #player-screen-iframe forces Server 4's CC/Subtitle & Settings menus to close!)
     window.addEventListener('blur', () => {
         const player = document.getElementById('tv-player');
         if (player && !player.classList.contains('hidden')) {
+            const active = document.activeElement;
+            // If user clicked inside our video player or trailer iframe, keep focus inside the media player!
+            if (active && (active.id === 'player-screen-iframe' || active.id === 'trailer-iframe' || active.tagName === 'IFRAME')) {
+                return;
+            }
+            if (document.hasFocus && document.hasFocus()) {
+                return;
+            }
             blockedCount++;
             updateBadge();
-            // Automatically pull focus back to DevFlix instantly
-            setTimeout(() => {
-                window.focus();
-            }, 50);
         }
     });
 

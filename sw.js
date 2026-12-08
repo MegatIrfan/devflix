@@ -1,8 +1,9 @@
 // DevFlix Service Worker
-const CACHE_NAME = 'devflix-cache-v1';
+const CACHE_NAME = 'devflix-cache-v7';
 const ASSETS = [
     './index.html',
     './css/style.css',
+    './js/adblock.js',
     './js/app.js',
     './js/servers.js',
     './js/player.js',

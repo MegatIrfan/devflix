@@ -3,6 +3,56 @@
  * Plays movies and series automatically in background without exposing raw IDs
  */
 
+// Cross-Browser Smart TV Fullscreen Helper (WebKit, Tizen, WebOS, Android TV, Standard)
+window.devflixFullscreen = {
+    isActive() {
+        return Boolean(
+            document.fullscreenElement ||
+            document.webkitFullscreenElement ||
+            document.mozFullScreenElement ||
+            document.msFullscreenElement
+        );
+    },
+    enter(targetEl) {
+        const el = targetEl || document.documentElement;
+        if (!el || this.isActive()) return;
+        try {
+            if (el.requestFullscreen) {
+                el.requestFullscreen({ navigationUI: 'hide' }).catch(() => {
+                    try { el.requestFullscreen().catch(() => {}); } catch (e) {}
+                });
+            } else if (el.webkitRequestFullscreen) {
+                el.webkitRequestFullscreen();
+            } else if (el.mozRequestFullScreen) {
+                el.mozRequestFullScreen();
+            } else if (el.msRequestFullscreen) {
+                el.msRequestFullscreen();
+            }
+        } catch (e) {}
+    },
+    exit() {
+        if (!this.isActive()) return;
+        try {
+            if (document.exitFullscreen) {
+                document.exitFullscreen().catch(() => {});
+            } else if (document.webkitExitFullscreen) {
+                document.webkitExitFullscreen();
+            } else if (document.mozCancelFullScreen) {
+                document.mozCancelFullScreen();
+            } else if (document.msExitFullscreen) {
+                document.msExitFullscreen();
+            }
+        } catch (e) {}
+    },
+    toggle(targetEl) {
+        if (this.isActive()) {
+            this.exit();
+        } else {
+            this.enter(targetEl || document.documentElement);
+        }
+    }
+};
+
 class NetflixPlayer {
     constructor() {
         this.currentMedia = null;
@@ -11,16 +61,36 @@ class NetflixPlayer {
         this.historyKey = 'netflix_tv_history';
         this.progressKey = 'devflix_playback_progress_v2';
         this.lastKnownTime = 0;
+        this.videoClockAnchor = 0;
+        this.videoAnchorPerfNow = performance.now();
+        this.isVideoPaused = true;
+        this.waitingForFirstIframePlay = true;
+        this.iframePlayStartTimer = null;
+        this.hasLivePostMessageSync = false;
+        this.subtitleDelay = 0; // +delay = later, -delay = earlier (VLC convention)
+        this.fpsModeIndex = 0;  // 0: 1.0x, 1: 25/23.976, 2: 23.976/25
+        this.fpsModes = [
+            { label: 'FPS: Normal', ratio: 1.0 },
+            { label: 'FPS: 25→24', ratio: 25 / 23.976 },
+            { label: 'FPS: 24→25', ratio: 23.976 / 25 }
+        ];
         this.activeSubtitle = null; // { url, label, lang }
         this.availableSubtitles = [];
         this.parsedCues = []; // In-player subtitle cues
-        this.subtitleInterval = null;
+        this.subtitleTimer = null;
+        this.barHideTimer = null;
+        this.wasFullscreenBeforePlay = false;
+        this.pushedHistoryState = false;
 
         this.init();
     }
 
     init() {
         this.playerView = document.getElementById('tv-player');
+        this.playerTopBar = document.getElementById('player-tv-bar');
+        this.topWakeZone = document.getElementById('player-top-wake-zone');
+        this.wakePill = document.getElementById('player-wake-pill');
+        this.hideBarBtn = document.getElementById('player-hide-bar-btn');
         this.playerIframe = document.getElementById('player-screen-iframe');
         this.playerTitle = document.getElementById('player-title-display');
         this.playerSubtitle = document.getElementById('player-episode-display');
@@ -32,46 +102,283 @@ class NetflixPlayer {
         this.episodeSelect = document.getElementById('player-episode-select');
         this.nextEpBtn = document.getElementById('player-next-ep-btn');
         this.fullscreenBtn = document.getElementById('player-fullscreen-btn');
+        this.fullscreenLabel = document.getElementById('player-fs-label');
         this.adShieldBadge = document.getElementById('adshield-status');
+        this.subSyncToggleBtn = document.getElementById('player-sub-sync-toggle-btn');
+        this.subSyncBar = document.getElementById('player-sub-sync-bar');
 
         this.populateServerOptions();
         this.bindEvents();
         this.setupCrossDomainProgressTracker();
         this.setupSubtitleModal();
+        this.setupSubtitleSyncControls();
+    }
+
+    showTopBar(autoHideMs = 4200) {
+        if (this.playerTopBar) {
+            this.playerTopBar.classList.remove('bar-hidden');
+        }
+        if (this.wakePill) {
+            this.wakePill.classList.add('hidden');
+        }
+        this.scheduleTopBarHide(autoHideMs);
+    }
+
+    hideTopBar() {
+        clearTimeout(this.barHideTimer);
+        if (!this.isOpen()) return;
+        const subModal = document.getElementById('player-subtitle-modal');
+        if (subModal && !subModal.classList.contains('hidden')) return;
+
+        if (this.playerTopBar) {
+            this.playerTopBar.classList.add('bar-hidden');
+        }
+        if (this.wakePill) {
+            this.wakePill.classList.remove('hidden');
+        }
+    }
+
+    scheduleTopBarHide(delayMs = 4200) {
+        clearTimeout(this.barHideTimer);
+        if (!delayMs || delayMs <= 0) return;
+        this.barHideTimer = setTimeout(() => {
+            // Keep bar visible while user has a <select> dropdown focused/open
+            const activeTag = document.activeElement ? document.activeElement.tagName : '';
+            if (activeTag === 'SELECT') {
+                this.scheduleTopBarHide(3500);
+                return;
+            }
+            this.hideTopBar();
+        }, delayMs);
+    }
+
+    syncFullscreenLabels() {
+        const isFs = window.devflixFullscreen.isActive();
+        if (this.fullscreenLabel) {
+            this.fullscreenLabel.textContent = isFs ? '✕ Exit Full' : '⛶ Fullscreen';
+        }
+        const navFsText = document.getElementById('nav-fullscreen-text');
+        const navFsBtn = document.getElementById('nav-fullscreen-btn');
+        if (navFsText) {
+            navFsText.textContent = isFs ? 'Exit Full' : 'Fullscreen';
+        }
+        if (navFsBtn) {
+            navFsBtn.classList.toggle('active', isFs);
+        }
+    }
+
+    setVideoClock(seconds, isPaused = this.isVideoPaused) {
+        const clamped = Math.max(0, Number(seconds) || 0);
+        this.videoClockAnchor = clamped;
+        this.videoAnchorPerfNow = performance.now();
+        this.lastKnownTime = clamped;
+        this.isVideoPaused = Boolean(isPaused);
+        this.refreshSyncBarReadout();
+    }
+
+    getCurrentVideoTime() {
+        if (this.isVideoPaused) {
+            return Math.max(0, this.videoClockAnchor);
+        }
+        const elapsedSec = (performance.now() - this.videoAnchorPerfNow) / 1000;
+        // When locked to live postMessage updates (Server 1, Server 4 Videasy, Server 5 VidFast),
+        // cap interpolation between ticks to 2.5s so pauses/buffering stalls never drift ahead!
+        const safeElapsed = this.hasLivePostMessageSync ? Math.min(elapsedSec, 2.5) : elapsedSec;
+        return Math.max(0, this.videoClockAnchor + safeElapsed);
+    }
+
+    getSubtitleLookupTime(rawVideoTime = this.getCurrentVideoTime()) {
+        const fpsRatio = this.fpsModes[this.fpsModeIndex] ? this.fpsModes[this.fpsModeIndex].ratio : 1.0;
+        return (rawVideoTime * fpsRatio) - this.subtitleDelay;
+    }
+
+    formatClockMMSS(totalSeconds) {
+        const sec = Math.max(0, Math.floor(totalSeconds || 0));
+        const hrs = Math.floor(sec / 3600);
+        const mins = Math.floor((sec % 3600) / 60);
+        const rem = sec % 60;
+        if (hrs > 0) {
+            return `${hrs}:${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+        }
+        return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+    }
+
+    extractTimeFromMediaData(mediaDataObj) {
+        if (!mediaDataObj || typeof mediaDataObj !== 'object') return null;
+        const entries = Object.values(mediaDataObj).filter(v => v && typeof v === 'object');
+        if (entries.length === 0) return null;
+
+        // Match current TMDB ID if known, otherwise pick most recently updated entry
+        let target = null;
+        if (this.currentMedia && this.currentMedia.tmdbId) {
+            target = mediaDataObj[String(this.currentMedia.tmdbId)] ||
+                     entries.find(item => String(item.id) === String(this.currentMedia.tmdbId));
+        }
+        if (!target) {
+            entries.sort((a, b) => (Number(b.last_updated) || 0) - (Number(a.last_updated) || 0));
+            target = entries[0];
+        }
+        if (!target) return null;
+
+        if (this.currentMedia && this.currentMedia.type === 'series' && target.show_progress) {
+            const epKey = `s${this.currentMedia.season || 1}e${this.currentMedia.episode || 1}`;
+            const epData = target.show_progress[epKey];
+            if (epData && epData.progress && typeof epData.progress.watched === 'number') {
+                return epData.progress.watched;
+            }
+        }
+        if (target.progress && typeof target.progress.watched === 'number') {
+            return target.progress.watched;
+        }
+        return null;
+    }
+
+    toValidPlaybackSeconds(val) {
+        if (val === null || val === undefined || val === '') return null;
+        const num = typeof val === 'number' ? val : (typeof val === 'string' ? Number(val.trim()) : NaN);
+        // Valid movie/episode timestamp is 0s .. 43200s (12 hours); rejects Unix epoch ms timestamps (> 1e9)
+        if (typeof num === 'number' && !isNaN(num) && num >= 0 && num < 43200) {
+            return num;
+        }
+        return null;
     }
 
     setupCrossDomainProgressTracker() {
-        // Track current playback time via embed postMessage APIs
+        // Detect when user clicks Play inside cross-origin iframe on legacy non-postMessage servers (e.g. Server 8)
+        window.addEventListener('blur', () => {
+            if (!this.isOpen() || this.hasLivePostMessageSync) return;
+            if (this.waitingForFirstIframePlay && document.activeElement === this.playerIframe) {
+                this.waitingForFirstIframePlay = false;
+                clearTimeout(this.iframePlayStartTimer);
+                const server = this.servers[this.currentServerIndex] || {};
+                const bufferDelayMs = ((typeof server.startupBufferSec === 'number' ? server.startupBufferSec : 3.0) * 1000);
+                this.iframePlayStartTimer = setTimeout(() => {
+                    if (!this.hasLivePostMessageSync && this.isOpen()) {
+                        this.setVideoClock(0, false);
+                        this.updateSubtitleOverlay(0);
+                    }
+                }, bufferDelayMs);
+                this.refreshSyncBarReadout();
+            }
+        });
+
+        // Track live playback time & play/pause state via embed postMessage APIs (Videasy, VidFast, VidLink, VidSrc, JWPlayer)
         window.addEventListener('message', (e) => {
+            if (!this.isOpen()) return;
             try {
                 let data = e.data;
                 if (typeof data === 'string') {
-                    try { data = JSON.parse(data); } catch(err) {}
-                }
-                if (!data) return;
-
-                // Handle diverse embed player time messages (Vidlink, VidSrc, JWPlayer, etc.)
-                const time = data.currentTime || data.time || data.progress || (data.data && data.data.currentTime);
-                if (typeof time === 'number' && time > 0) {
-                    this.lastKnownTime = Math.floor(time);
-                    if (this.currentMedia && this.currentMedia.id && this.lastKnownTime > 2) {
-                        this.savePlaybackProgress(this.currentMedia.id, this.lastKnownTime);
+                    const trimmed = data.trim();
+                    if (trimmed === 'pause' || trimmed === 'paused') {
+                        this.waitingForFirstIframePlay = false;
+                        this.setVideoClock(this.getCurrentVideoTime(), true);
+                        return;
                     }
-                    this.updateSubtitleOverlay(time);
+                    if (trimmed === 'play' || trimmed === 'playing') {
+                        this.waitingForFirstIframePlay = false;
+                        this.setVideoClock(this.getCurrentVideoTime(), false);
+                        return;
+                    }
+                    if (trimmed.startsWith('{')) {
+                        try { data = JSON.parse(trimmed); } catch (err) { return; }
+                    } else {
+                        return;
+                    }
+                }
+                if (!data || typeof data !== 'object') return;
+
+                // 1. Handle VidSrc / VidLink / VidFast MEDIA_DATA progress broadcasts
+                if ((data.type === 'MEDIA_DATA' || data.event === 'MEDIA_DATA') && data.data) {
+                    const watchedTime = this.toValidPlaybackSeconds(this.extractTimeFromMediaData(data.data));
+                    if (watchedTime !== null && watchedTime > 0) {
+                        clearTimeout(this.iframePlayStartTimer);
+                        this.hasLivePostMessageSync = true;
+                        this.waitingForFirstIframePlay = false;
+                        this.setVideoClock(watchedTime, false);
+                        if (this.currentMedia && this.currentMedia.id && watchedTime > 3) {
+                            this.savePlaybackProgress(this.currentMedia.id, Math.floor(watchedTime));
+                        }
+                        this.updateSubtitleOverlay(watchedTime);
+                        return;
+                    }
+                }
+
+                // 2. Handle PLAYER_EVENT / Videasy timestamp / VidFast / VidLink / JWPlayer
+                const rawEvt = String(
+                    data.event ||
+                    (data.data && (data.data.event || data.data.player_status)) ||
+                    data.player_status ||
+                    ''
+                ).toLowerCase();
+
+                if (rawEvt === 'pause' || rawEvt === 'paused') {
+                    this.waitingForFirstIframePlay = false;
+                    this.setVideoClock(this.getCurrentVideoTime(), true);
+                } else if (rawEvt === 'play' || rawEvt === 'playing') {
+                    clearTimeout(this.iframePlayStartTimer);
+                    this.waitingForFirstIframePlay = false;
+                    this.setVideoClock(this.getCurrentVideoTime(), false);
+                }
+
+                const candidates = [
+                    data.currentTime,
+                    data.timestamp,
+                    data.time,
+                    data.position,
+                    data.data && data.data.currentTime,
+                    data.data && data.data.timestamp,
+                    data.data && data.data.time,
+                    data.data && data.data.data && data.data.data.currentTime,
+                    data.info && data.info.currentTime,
+                    data.detail && data.detail.currentTime
+                ];
+
+                let validTime = null;
+                for (const c of candidates) {
+                    const parsed = this.toValidPlaybackSeconds(c);
+                    if (parsed !== null) {
+                        validTime = parsed;
+                        break;
+                    }
+                }
+
+                if (validTime !== null && (validTime > 0 || rawEvt === 'timeupdate' || rawEvt === 'seeked')) {
+                    clearTimeout(this.iframePlayStartTimer);
+                    this.hasLivePostMessageSync = true;
+                    this.waitingForFirstIframePlay = false;
+
+                    let pausedState = false;
+                    if (rawEvt === 'pause' || rawEvt === 'paused') {
+                        pausedState = true;
+                    } else if (!rawEvt && this.lastRawPostMsgTime !== undefined && Math.abs(validTime - this.lastRawPostMsgTime) < 0.02) {
+                        // Identical consecutive timestamp from flat progress broadcast indicates paused/buffering state
+                        pausedState = true;
+                    }
+                    this.lastRawPostMsgTime = validTime;
+
+                    this.setVideoClock(validTime, pausedState);
+
+                    if (this.currentMedia && this.currentMedia.id && validTime > 3) {
+                        this.savePlaybackProgress(this.currentMedia.id, Math.floor(validTime));
+                    }
+                    this.updateSubtitleOverlay(validTime);
                 }
             } catch (err) {}
         });
     }
 
-    updateSubtitleOverlay(currentTime) {
+    updateSubtitleOverlay(rawVideoTime = this.getCurrentVideoTime()) {
         if (!this.parsedCues || this.parsedCues.length === 0) return;
         const overlay = document.getElementById('player-subtitle-overlay');
         const textElem = document.getElementById('player-subtitle-text');
         if (!overlay || !textElem) return;
 
-        const currentCue = this.parsedCues.find(c => currentTime >= c.start && currentTime <= c.end);
+        const lookupTime = this.getSubtitleLookupTime(rawVideoTime);
+        const currentCue = this.parsedCues.find(c => lookupTime >= c.start && lookupTime <= c.end);
         if (currentCue) {
-            textElem.innerHTML = currentCue.text;
+            if (textElem.innerHTML !== currentCue.text) {
+                textElem.innerHTML = currentCue.text;
+            }
             overlay.classList.remove('hidden');
         } else {
             overlay.classList.add('hidden');
@@ -80,18 +387,241 @@ class NetflixPlayer {
 
     startLocalSubtitleTimer() {
         if (this.subtitleTimer) clearInterval(this.subtitleTimer);
+        // Zero-drift 200ms high-precision wall-clock ticker (never falls behind on 1GB RAM TV!)
         this.subtitleTimer = setInterval(() => {
             if (this.parsedCues && this.parsedCues.length > 0 && this.isOpen()) {
-                this.lastKnownTime = (this.lastKnownTime || 0) + 0.5;
-                this.updateSubtitleOverlay(this.lastKnownTime);
+                const nowSec = this.getCurrentVideoTime();
+                this.lastKnownTime = nowSec;
+                this.updateSubtitleOverlay(nowSec);
+                this.refreshSyncBarReadout(nowSec);
             }
-        }, 500);
+        }, 200);
     }
 
     stopLocalSubtitleTimer() {
         if (this.subtitleTimer) {
             clearInterval(this.subtitleTimer);
             this.subtitleTimer = null;
+        }
+    }
+
+    setupSubtitleSyncControls() {
+        const bind = (id, fn) => {
+            const el = document.getElementById(id);
+            if (el) {
+                el.onclick = (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    fn();
+                };
+            }
+        };
+
+        if (this.subSyncToggleBtn) {
+            this.subSyncToggleBtn.onclick = (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (this.subSyncBar) {
+                    this.subSyncBar.classList.toggle('hidden');
+                    this.refreshSyncBarReadout();
+                }
+            };
+        }
+
+        bind('sub-sync-close-btn', () => this.subSyncBar?.classList.add('hidden'));
+        bind('sub-reset-zero-btn', () => {
+            clearTimeout(this.iframePlayStartTimer);
+            this.waitingForFirstIframePlay = false;
+            this.subtitleDelay = 0;
+            this.setVideoClock(0, false);
+            this.updateSubtitleOverlay(0);
+        });
+        bind('sub-offset-minus5', () => this.adjustSubtitleDelay(-5.0));
+        bind('sub-offset-minus05', () => this.adjustSubtitleDelay(-0.5));
+        bind('sub-offset-plus05', () => this.adjustSubtitleDelay(0.5));
+        bind('sub-offset-plus5', () => this.adjustSubtitleDelay(5.0));
+        bind('sub-prev-cue-btn', () => this.snapToAdjacentCue(-1));
+        bind('sub-next-cue-btn', () => this.snapToAdjacentCue(1));
+
+        // Instant 1-Click Dialogue Picker: select the exact sentence spoken right now to lock 100% sync!
+        const cuePicker = document.getElementById('sub-cue-picker');
+        if (cuePicker) {
+            const highlightNearestCue = () => {
+                if (!this.parsedCues || this.parsedCues.length === 0) return;
+                const lookup = this.getSubtitleLookupTime();
+                let idx = this.parsedCues.findIndex(c => c.end >= lookup);
+                if (idx === -1) idx = this.parsedCues.length - 1;
+                cuePicker.value = String(idx);
+            };
+            cuePicker.addEventListener('mousedown', highlightNearestCue);
+            cuePicker.addEventListener('focus', highlightNearestCue);
+            cuePicker.addEventListener('change', (e) => {
+                const idx = parseInt(e.target.value, 10);
+                if (isNaN(idx) || !this.parsedCues[idx]) return;
+                clearTimeout(this.iframePlayStartTimer);
+                this.waitingForFirstIframePlay = false;
+                const targetCue = this.parsedCues[idx];
+                if (this.hasLivePostMessageSync) {
+                    const curVideo = this.getCurrentVideoTime();
+                    const fpsRatio = this.fpsModes[this.fpsModeIndex] ? this.fpsModes[this.fpsModeIndex].ratio : 1.0;
+                    this.subtitleDelay = Math.round(((curVideo * fpsRatio) - (targetCue.start + 0.1)) * 10) / 10;
+                } else {
+                    // On non-postMessage servers like Server 4, jump clock directly to that dialogue line!
+                    this.subtitleDelay = 0;
+                    this.setVideoClock(targetCue.start + 0.1, false);
+                }
+                this.refreshSyncBarReadout();
+                this.updateSubtitleOverlay();
+            });
+        }
+
+        bind('sub-pause-clock-btn', () => {
+            clearTimeout(this.iframePlayStartTimer);
+            this.waitingForFirstIframePlay = false;
+            this.setVideoClock(this.getCurrentVideoTime(), !this.isVideoPaused);
+            this.updateSubtitleOverlay();
+        });
+
+        bind('sub-jump-time-btn', () => {
+            const curFormatted = this.formatClockMMSS(this.getCurrentVideoTime());
+            const input = window.prompt('Masukkan masa video sekarang pada player (contoh: 14:30 atau 1:05:20):', curFormatted);
+            if (!input) return;
+            const parts = input.trim().split(':').map(n => parseFloat(n) || 0);
+            let totalSec = 0;
+            if (parts.length === 3) {
+                totalSec = parts[0] * 3600 + parts[1] * 60 + parts[2];
+            } else if (parts.length === 2) {
+                totalSec = parts[0] * 60 + parts[1];
+            } else if (parts.length === 1) {
+                totalSec = parts[0];
+            }
+            clearTimeout(this.iframePlayStartTimer);
+            this.waitingForFirstIframePlay = false;
+            this.subtitleDelay = 0;
+            this.setVideoClock(totalSec, false);
+            this.updateSubtitleOverlay();
+        });
+
+        bind('sub-fps-fix-btn', () => {
+            const curVideo = this.getCurrentVideoTime();
+            const curLookup = this.getSubtitleLookupTime(curVideo);
+            this.fpsModeIndex = (this.fpsModeIndex + 1) % this.fpsModes.length;
+            const newRatio = this.fpsModes[this.fpsModeIndex].ratio;
+            // Preserve current subtitle position while changing FPS rate so it doesn't jump
+            this.subtitleDelay = (curVideo * newRatio) - curLookup;
+            this.refreshSyncBarReadout(curVideo);
+            this.updateSubtitleOverlay(curVideo);
+        });
+
+        // Keyboard shortcuts '[' (-0.5s) and ']' (+0.5s) when focus is outside iframe
+        window.addEventListener('keydown', (e) => {
+            if (!this.isOpen() || !this.parsedCues || this.parsedCues.length === 0) return;
+            if (document.activeElement && ['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
+            if (e.key === '[') {
+                e.preventDefault();
+                this.adjustSubtitleDelay(-0.5);
+                this.subSyncBar?.classList.remove('hidden');
+            } else if (e.key === ']') {
+                e.preventDefault();
+                this.adjustSubtitleDelay(0.5);
+                this.subSyncBar?.classList.remove('hidden');
+            }
+        });
+    }
+
+    adjustSubtitleDelay(deltaSec) {
+        this.subtitleDelay = Math.round((this.subtitleDelay + deltaSec) * 10) / 10;
+        this.refreshSyncBarReadout();
+        this.updateSubtitleOverlay();
+    }
+
+    snapToAdjacentCue(direction) {
+        if (!this.parsedCues || this.parsedCues.length === 0) return;
+        clearTimeout(this.iframePlayStartTimer);
+        this.waitingForFirstIframePlay = false;
+
+        const curVideo = this.getCurrentVideoTime();
+        const lookup = this.getSubtitleLookupTime(curVideo);
+        const fpsRatio = this.fpsModes[this.fpsModeIndex] ? this.fpsModes[this.fpsModeIndex].ratio : 1.0;
+
+        let idx = this.parsedCues.findIndex(c => lookup >= c.start && lookup <= c.end);
+        if (idx === -1) {
+            idx = this.parsedCues.findIndex(c => c.start > lookup);
+            if (idx === -1) idx = this.parsedCues.length - 1;
+            else if (direction < 0) idx = Math.max(0, idx - 1);
+        } else {
+            idx = Math.max(0, Math.min(this.parsedCues.length - 1, idx + direction));
+        }
+
+        const targetCue = this.parsedCues[idx];
+        if (!targetCue) return;
+
+        if (this.hasLivePostMessageSync) {
+            this.subtitleDelay = Math.round(((curVideo * fpsRatio) - (targetCue.start + 0.1)) * 10) / 10;
+            this.isVideoPaused = false;
+        } else {
+            this.subtitleDelay = 0;
+            this.setVideoClock(targetCue.start + 0.1, false);
+        }
+
+        const cuePicker = document.getElementById('sub-cue-picker');
+        if (cuePicker) cuePicker.value = String(idx);
+
+        this.refreshSyncBarReadout();
+        this.updateSubtitleOverlay();
+    }
+
+    refreshSyncBarReadout(rawVideoTime = this.getCurrentVideoTime()) {
+        const statusBadge = document.getElementById('sub-sync-status-badge');
+        if (statusBadge) {
+            if (this.hasLivePostMessageSync) {
+                statusBadge.textContent = '🟢 Auto-Sync:';
+                statusBadge.style.color = '#46d369';
+            } else if (this.waitingForFirstIframePlay) {
+                statusBadge.textContent = '⏸ Klik Play Video:';
+                statusBadge.style.color = '#fde047';
+            } else {
+                statusBadge.textContent = '⏱️ Sync:';
+                statusBadge.style.color = '#46d369';
+            }
+        }
+        const offsetEl = document.getElementById('sub-offset-display');
+        if (offsetEl) {
+            const sign = this.subtitleDelay > 0 ? '+' : '';
+            offsetEl.textContent = `${sign}${this.subtitleDelay.toFixed(1)}s`;
+        }
+        const clockEl = document.getElementById('sub-jump-time-btn');
+        if (clockEl) {
+            clockEl.textContent = this.formatClockMMSS(rawVideoTime);
+        }
+        const pauseEl = document.getElementById('sub-pause-clock-btn');
+        if (pauseEl) {
+            pauseEl.textContent = this.isVideoPaused ? '▶ Play Sub' : '⏸ Pause';
+        }
+        const fpsEl = document.getElementById('sub-fps-fix-btn');
+        if (fpsEl && this.fpsModes[this.fpsModeIndex]) {
+            fpsEl.textContent = this.fpsModes[this.fpsModeIndex].label;
+        }
+    }
+
+    disableCustomSubtitle() {
+        this.stopLocalSubtitleTimer();
+        this.parsedCues = [];
+        this.activeSubtitle = null;
+        this.subtitleDelay = 0;
+        this.fpsModeIndex = 0;
+        const subOverlay = document.getElementById('player-subtitle-overlay');
+        if (subOverlay) subOverlay.classList.add('hidden');
+        if (this.subSyncBar) this.subSyncBar.classList.add('hidden');
+        if (this.subSyncToggleBtn) this.subSyncToggleBtn.classList.add('hidden');
+        const disableBtn = document.getElementById('sub-disable-btn');
+        if (disableBtn) disableBtn.classList.add('hidden');
+        const subBtn = document.getElementById('player-subtitle-search-btn');
+        if (subBtn) {
+            subBtn.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:middle;margin-right:3px;"><rect x="2" y="4" width="20" height="16" rx="2"/><line x1="6" y1="15" x2="8" y2="15"/><line x1="10" y1="15" x2="14" y2="15"/><line x1="16" y1="15" x2="18" y2="15"/><line x1="6" y1="11" x2="12" y2="11"/><line x1="14" y1="11" x2="18" y2="11"/></svg> Subtitles`;
+            subBtn.style.background = '';
+            subBtn.style.color = '';
+            subBtn.style.fontWeight = '';
         }
     }
 
@@ -130,15 +660,76 @@ class NetflixPlayer {
     }
 
     bindEvents() {
-        // Back navigation button
+        // Back navigation button (click or Enter on TV remote)
         if (this.backNav) {
             this.backNav.onclick = () => this.close();
+            this.backNav.onkeydown = (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    this.close();
+                }
+            };
         }
 
-        // Close on ESC
+        // Hide bar button for instant 100% pure cinema screen
+        if (this.hideBarBtn) {
+            this.hideBarBtn.onclick = (e) => {
+                e.stopPropagation();
+                this.hideTopBar();
+            };
+        }
+
+        // Wake top bar via subtle corner pill or top-edge cursor hover on Smart TV
+        if (this.wakePill) {
+            this.wakePill.onclick = (e) => {
+                e.stopPropagation();
+                this.showTopBar(5000);
+                this.nextServerBtn?.focus();
+            };
+        }
+        if (this.topWakeZone) {
+            this.topWakeZone.onmouseenter = () => this.showTopBar(4500);
+            this.topWakeZone.onclick = () => this.showTopBar(5000);
+        }
+        if (this.playerTopBar) {
+            this.playerTopBar.onmousemove = () => this.scheduleTopBarHide(4500);
+            this.playerTopBar.onfocusin = () => this.scheduleTopBarHide(5500);
+        }
+
+        // Smart TV Remote Back / Escape / Tizen Return / WebOS Back handling
         window.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape' && this.isOpen()) {
+            if (!this.isOpen()) return;
+            const isBackKey = (
+                e.key === 'Escape' ||
+                e.key === 'GoBack' ||
+                e.key === 'BrowserBack' ||
+                e.keyCode === 4 ||
+                e.keyCode === 10009 ||
+                e.keyCode === 461
+            );
+
+            if (isBackKey) {
+                const subModal = document.getElementById('player-subtitle-modal');
+                if (subModal && !subModal.classList.contains('hidden')) {
+                    e.preventDefault();
+                    subModal.classList.add('hidden');
+                    return;
+                }
+                e.preventDefault();
                 this.close();
+            } else if (this.playerTopBar && this.playerTopBar.classList.contains('bar-hidden')) {
+                // Any D-Pad key outside iframe wakes the control bar
+                if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter'].includes(e.key)) {
+                    this.showTopBar(5000);
+                }
+            }
+        });
+
+        // Intercept browser Back button (Smart TV remote hardware Back button) so it closes player instead of exiting DevFlix
+        window.addEventListener('popstate', () => {
+            if (this.isOpen()) {
+                this.pushedHistoryState = false;
+                this.close(true);
             }
         });
 
@@ -147,6 +738,7 @@ class NetflixPlayer {
             this.serverSelect.addEventListener('change', (e) => {
                 this.currentServerIndex = parseInt(e.target.value, 10);
                 this.loadIframe();
+                this.scheduleTopBarHide(3500);
             });
         }
 
@@ -156,6 +748,7 @@ class NetflixPlayer {
                 this.currentServerIndex = (this.currentServerIndex + 1) % this.servers.length;
                 if (this.serverSelect) this.serverSelect.value = this.currentServerIndex;
                 this.loadIframe();
+                this.scheduleTopBarHide(3500);
             };
         }
 
@@ -165,6 +758,7 @@ class NetflixPlayer {
                 const season = parseInt(e.target.value, 10);
                 this.updateEpisodesDropdown(season);
                 this.playEpisode(season, 1);
+                this.scheduleTopBarHide(3500);
             });
         }
 
@@ -174,6 +768,7 @@ class NetflixPlayer {
                 const ep = parseInt(e.target.value, 10);
                 const season = parseInt(this.seasonSelect.value, 10) || 1;
                 this.playEpisode(season, ep);
+                this.scheduleTopBarHide(3500);
             });
         }
 
@@ -183,19 +778,21 @@ class NetflixPlayer {
                 const curEp = this.currentMedia.episode || 1;
                 const curSeason = this.currentMedia.season || 1;
                 this.playEpisode(curSeason, curEp + 1);
+                this.scheduleTopBarHide(3500);
             };
         }
 
-        // Fullscreen Toggle
+        // Cross-Browser Fullscreen Toggle (uses documentElement so Smart TV WebViews never fail on div/iframe)
         if (this.fullscreenBtn) {
-            this.fullscreenBtn.onclick = () => {
-                if (!document.fullscreenElement) {
-                    this.playerView.requestFullscreen().catch(() => {});
-                } else {
-                    document.exitFullscreen().catch(() => {});
-                }
+            this.fullscreenBtn.onclick = (e) => {
+                e.stopPropagation();
+                window.devflixFullscreen.toggle(document.documentElement);
+                this.hideTopBar();
             };
         }
+
+        document.addEventListener('fullscreenchange', () => this.syncFullscreenLabels());
+        document.addEventListener('webkitfullscreenchange', () => this.syncFullscreenLabels());
     }
 
     isOpen() {
@@ -207,6 +804,22 @@ class NetflixPlayer {
      */
     play(media) {
         if (!media) return;
+
+        // Free background YouTube iframes & modals immediately to save RAM
+        if (window.netflixApp) {
+            if (typeof window.netflixApp.stopBackgroundVideo === 'function') {
+                window.netflixApp.stopBackgroundVideo();
+            }
+            if (typeof window.netflixApp.closeTrailerModal === 'function') {
+                window.netflixApp.closeTrailerModal();
+            }
+        }
+        const infoModal = document.getElementById('info-modal');
+        if (infoModal) infoModal.classList.add('hidden');
+
+        // Reset subtitle button state for newly opened media
+        this.disableCustomSubtitle();
+
         this.currentMedia = {
             id: media.id,
             tmdbId: media.moviedb_id || media.tmdbId || null,
@@ -238,21 +851,36 @@ class NetflixPlayer {
             }
         }
 
-        // Auto resolve TMDB ID from Cinemeta if missing (crucial for Asian & Malaysian movies)
-        this.resolveTmdbIdIfNeeded();
-
-        this.loadIframe();
-
+        // Show fullscreen player view synchronously first so Smart TV auto-fullscreen stays inside user click gesture!
         if (this.playerView) {
+            this.wasFullscreenBeforePlay = window.devflixFullscreen.isActive();
             this.playerView.classList.remove('hidden');
+            document.body.classList.add('player-active');
             document.body.style.overflow = 'hidden';
+
+            if (!this.pushedHistoryState) {
+                try {
+                    history.pushState({ devflixPlayer: true }, '');
+                    this.pushedHistoryState = true;
+                } catch (e) {}
+            }
+
+            if (!this.wasFullscreenBeforePlay && window.netflixApp && (window.netflixApp.isTVDevice || window.netflixApp.isLiteMode)) {
+                window.devflixFullscreen.enter(document.documentElement);
+            }
+
+            this.syncFullscreenLabels();
+            this.showTopBar(3800);
         }
 
+        this.tmdbResolveAttempted = false;
+        this.loadIframe();
         this.saveToHistory();
     }
 
-    async resolveTmdbIdIfNeeded() {
+    async resolveTmdbIdIfNeeded(reloadAfter = false) {
         if (!this.currentMedia || this.currentMedia.tmdbId || !this.currentMedia.id) return;
+        this.tmdbResolveAttempted = true;
         const type = this.currentMedia.type === 'series' ? 'series' : 'movie';
         try {
             const res = await fetch(`https://v3-cinemeta.strem.io/meta/${type}/${encodeURIComponent(this.currentMedia.id)}.json`);
@@ -260,8 +888,12 @@ class NetflixPlayer {
                 const data = await res.json();
                 if (data && data.meta && (data.meta.moviedb_id || data.meta.tmdbId)) {
                     this.currentMedia.tmdbId = data.meta.moviedb_id || data.meta.tmdbId;
-                    // Reload iframe once TMDB ID is discovered to unlock Asian & local regional streams
-                    this.loadIframe();
+                    if (reloadAfter) {
+                        const activeServer = this.servers[this.currentServerIndex];
+                        if (activeServer && activeServer.usesTmdb) {
+                            this.loadIframe();
+                        }
+                    }
                 }
             }
         } catch (e) {
@@ -365,19 +997,45 @@ class NetflixPlayer {
         this.saveToHistory();
     }
 
-    loadIframe() {
+    async loadIframe(injectedSub = null) {
         if (!this.playerIframe || !this.currentMedia) return;
         const server = this.servers[this.currentServerIndex];
-        let streamUrl = '';
 
-        const startAt = this.lastKnownTime > 5 ? this.lastKnownTime : (this.getPlaybackProgress(this.currentMedia.id) || 0);
+        // If server requires TMDB ID (e.g. Server 4 Videasy 1080p/4K), resolve TMDB ID BEFORE loading iframe so it loads cleanly once!
+        if (server.requiresTmdb && !this.currentMedia.tmdbId && !this.tmdbResolveAttempted) {
+            await this.resolveTmdbIdIfNeeded(false);
+        } else if (!this.currentMedia.tmdbId && !this.tmdbResolveAttempted) {
+            this.resolveTmdbIdIfNeeded(true);
+        }
+
+        let streamUrl = '';
+        const savedProgress = this.lastKnownTime > 5 ? Math.floor(this.lastKnownTime) : (this.getPlaybackProgress(this.currentMedia.id) || 0);
+        const startAt = server.supportsStartAt ? savedProgress : 0;
         const tmdbId = this.currentMedia.tmdbId || null;
 
         if (this.currentMedia.type === 'series') {
-            streamUrl = server.getTvUrl(this.currentMedia.id, this.currentMedia.season, this.currentMedia.episode, startAt, tmdbId);
+            streamUrl = server.getTvUrl(this.currentMedia.id, this.currentMedia.season, this.currentMedia.episode, startAt, tmdbId, injectedSub);
         } else {
-            streamUrl = server.getMovieUrl(this.currentMedia.id, startAt, tmdbId);
+            streamUrl = server.getMovieUrl(this.currentMedia.id, startAt, tmdbId, injectedSub);
         }
+
+        clearTimeout(this.iframePlayStartTimer);
+        this.hasLivePostMessageSync = false;
+        this.lastRawPostMsgTime = undefined;
+        if (server.supportsStartAt) {
+            this.waitingForFirstIframePlay = false;
+            this.videoClockAnchor = Math.max(0, startAt);
+            this.videoAnchorPerfNow = performance.now();
+            this.lastKnownTime = Math.max(0, startAt);
+            this.isVideoPaused = true; // Waits automatically for live postMessage timestamp tick!
+        } else {
+            this.waitingForFirstIframePlay = true;
+            this.videoClockAnchor = 0;
+            this.videoAnchorPerfNow = performance.now();
+            this.lastKnownTime = 0;
+            this.isVideoPaused = true;
+        }
+        this.refreshSyncBarReadout();
 
         // Completely remove any sandbox attribute so video embeds never throw "sandboxed frame" error
         this.playerIframe.removeAttribute('sandbox');
@@ -392,6 +1050,8 @@ class NetflixPlayer {
         const langFilter = document.getElementById('sub-lang-filter');
         const searchInput = document.getElementById('sub-search-input');
         const externalBtn = document.getElementById('sub-open-external-btn');
+        const localFileInput = document.getElementById('sub-local-file-input');
+        const disableBtn = document.getElementById('sub-disable-btn');
 
         if (subBtn) {
             subBtn.onclick = (e) => {
@@ -423,12 +1083,52 @@ class NetflixPlayer {
         }
 
         if (externalBtn) {
-            externalBtn.onclick = (e) => {
+            externalBtn.onclick = () => {
                 if (this.currentMedia && this.currentMedia.title) {
                     externalBtn.href = `https://subdl.com/search/${encodeURIComponent(this.currentMedia.title)}`;
                 }
             };
         }
+
+        if (localFileInput) {
+            localFileInput.onchange = (e) => {
+                const file = e.target.files && e.target.files[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = () => {
+                    const text = String(reader.result || '');
+                    this.activateParsedSubtitles(text, { url: 'local:' + file.name, label: file.name, lang: 'SRT' });
+                    if (modal) modal.classList.add('hidden');
+                };
+                reader.readAsText(file);
+                localFileInput.value = '';
+            };
+        }
+
+        if (disableBtn) {
+            disableBtn.onclick = (e) => {
+                e.preventDefault();
+                this.disableCustomSubtitle();
+                if (modal) modal.classList.add('hidden');
+            };
+        }
+    }
+
+    matchesLangCode(subLang, filterCode) {
+        if (!filterCode || filterCode === 'all') return true;
+        const raw = String(subLang || '').toLowerCase().trim();
+        const aliases = {
+            may: ['may', 'msa', 'ms', 'zsm', 'malay', 'melayu'],
+            ind: ['ind', 'id', 'indonesian'],
+            eng: ['eng', 'en', 'english'],
+            zho: ['zho', 'chi', 'zh', 'zht', 'zhs', 'zt', 'zs'],
+            jpn: ['jpn', 'ja'],
+            kor: ['kor', 'ko'],
+            spa: ['spa', 'es'],
+            ara: ['ara', 'ar']
+        };
+        const group = aliases[filterCode] || [filterCode];
+        return group.includes(raw);
     }
 
     async openSubtitleModal() {
@@ -454,36 +1154,59 @@ class NetflixPlayer {
             listContainer.innerHTML = `
                 <div style="text-align:center;color:var(--text-muted,#aaa);padding:2.5rem 1rem;">
                     <div style="display:inline-block;width:30px;height:30px;border:3px solid rgba(255,255,255,0.2);border-top-color:var(--accent-red,#e50914);border-radius:50%;animation:spin 1s linear infinite;margin-bottom:0.75rem;"></div>
-                    <div>Mencari subtitle dari OpenSubtitles v3 untuk <b>${this.currentMedia.title}</b>...</div>
+                    <div>Mencari subtitle dari OpenSubtitles untuk <b>${this.currentMedia.title}</b>...</div>
                 </div>
             `;
         }
 
         try {
-            let endpoint = '';
-            if (this.currentMedia.type === 'series') {
-                const s = this.currentMedia.season || 1;
-                const ep = this.currentMedia.episode || 1;
-                endpoint = `https://opensubtitles-v3.strem.io/subtitles/series/${encodeURIComponent(this.currentMedia.id)}:${s}:${ep}.json`;
-            } else {
-                endpoint = `https://opensubtitles-v3.strem.io/subtitles/movie/${encodeURIComponent(this.currentMedia.id)}.json`;
+            const s = this.currentMedia.season || 1;
+            const ep = this.currentMedia.episode || 1;
+            const mediaPath = this.currentMedia.type === 'series'
+                ? `series/${encodeURIComponent(this.currentMedia.id)}:${s}:${ep}.json`
+                : `movie/${encodeURIComponent(this.currentMedia.id)}.json`;
+
+            const endpoints = [
+                `https://opensubtitles-v3.strem.io/subtitles/${mediaPath}`,
+                `https://opensubtitles.strem.io/stremio/v1/subtitles/${mediaPath}`
+            ];
+
+            let merged = [];
+            const results = await Promise.allSettled(endpoints.map(url => fetch(url).then(r => r.ok ? r.json() : null)));
+            results.forEach(r => {
+                if (r.status === 'fulfilled' && r.value && Array.isArray(r.value.subtitles)) {
+                    merged.push(...r.value.subtitles);
+                }
+            });
+
+            // Deduplicate by URL
+            const seenUrls = new Set();
+            this.availableSubtitles = merged.filter(sub => {
+                if (!sub || !sub.url || seenUrls.has(sub.url)) return false;
+                seenUrls.add(sub.url);
+                return true;
+            });
+
+            // Smart language auto-fallback: if default 'may' has 0 results, fall back to 'ind', 'eng', or 'all'
+            const langFilter = document.getElementById('sub-lang-filter');
+            if (langFilter && this.availableSubtitles.length > 0) {
+                const currentVal = langFilter.value;
+                if (currentVal !== 'all' && !this.availableSubtitles.some(s => this.matchesLangCode(s.lang, currentVal))) {
+                    if (this.availableSubtitles.some(s => this.matchesLangCode(s.lang, 'may'))) langFilter.value = 'may';
+                    else if (this.availableSubtitles.some(s => this.matchesLangCode(s.lang, 'ind'))) langFilter.value = 'ind';
+                    else if (this.availableSubtitles.some(s => this.matchesLangCode(s.lang, 'eng'))) langFilter.value = 'eng';
+                    else langFilter.value = 'all';
+                }
             }
 
-            const res = await fetch(endpoint);
-            if (res.ok) {
-                const data = await res.json();
-                this.availableSubtitles = (data && Array.isArray(data.subtitles)) ? data.subtitles : [];
-                this.filterAndRenderSubtitles();
-            } else {
-                throw new Error('API request failed');
-            }
+            this.filterAndRenderSubtitles();
         } catch (err) {
             if (listContainer) {
                 listContainer.innerHTML = `
                     <div style="text-align:center;color:#ff8888;padding:2rem;">
                         <p>⚠️ Gagal berhubung dengan OpenSubtitles secara terus.</p>
                         <p style="font-size:0.85rem;color:var(--text-muted,#aaa);margin-top:0.5rem;">
-                            Anda boleh guna <b>Server 4 (VidLink Pro)</b> yang sedia ada berpuluh subtitle automatik, atau layari SubDL/Subscene.
+                            Anda boleh klik ikon <b>CC</b> di dalam player video atau muat naik fail <b>📂 Upload .SRT</b>.
                         </p>
                     </div>
                 `;
@@ -502,9 +1225,16 @@ class NetflixPlayer {
 
         const langNameMap = {
             may: 'Malay (Bahasa Melayu)',
+            msa: 'Malay (Bahasa Melayu)',
+            ms: 'Malay (Bahasa Melayu)',
+            zsm: 'Malay (Bahasa Melayu)',
             ind: 'Indonesian',
+            id: 'Indonesian',
             eng: 'English',
+            en: 'English',
             zho: 'Chinese',
+            chi: 'Chinese',
+            zh: 'Chinese',
             jpn: 'Japanese',
             kor: 'Korean',
             spa: 'Spanish',
@@ -522,7 +1252,7 @@ class NetflixPlayer {
         let matches = [...(this.availableSubtitles || [])];
 
         if (targetLang !== 'all') {
-            matches = matches.filter(s => s.lang === targetLang);
+            matches = matches.filter(s => this.matchesLangCode(s.lang, targetLang));
         }
 
         if (q) {
@@ -537,55 +1267,90 @@ class NetflixPlayer {
         if (matches.length === 0) {
             listContainer.innerHTML = `
                 <div style="text-align:center;color:var(--text-muted,#aaa);padding:2rem;">
-                    Tiada fail subtitle dijumpai bagi kriteria bahasa ini.<br>
-                    <small style="opacity:0.7;">Cuba pilih "All Languages" atau tukar ke Server 4 (VidLink Pro).</small>
+                    Tiada fail subtitle dijumpai bagi bahasa ini.<br>
+                    <small style="opacity:0.7;">Cuba tukar ke "Semua Bahasa" atau muat naik fail <b>📂 Upload .SRT</b>.</small>
                 </div>
             `;
             return;
         }
 
+        // Score & sort subtitles so WEB-DL / WEBRip + 23.976/24 FPS (matching Server 4 vidsrc.su) appear FIRST!
+        const scoreSubtitleForStream = (sub) => {
+            const name = `${sub.subtitleFileName || ''} ${sub.movieReleaseName || ''}`.toLowerCase();
+            let score = 0;
+            if (/web-dl|webdl|webrip|web\.dl|web\.rip|amzn|nf\.|netflix|atvp|dsnp|hmax/.test(name)) score += 30;
+            else if (/\bweb\b/.test(name)) score += 20;
+            if (/bluray|brrip|bdrip/.test(name)) score += 5;
+            if (/cam|hdcam|ts|telesync|hdts|workprint/.test(name)) score -= 40;
+            if (/extended|director.?s.?cut|unrated/.test(name)) score -= 18;
+
+            const fps = Number(sub.fpsMilli) || 0;
+            if (fps >= 23900 && fps <= 24100) score += 15; // Exact 23.976 / 24.0 FPS stream match
+            else if (fps >= 24900 && fps <= 25100) score -= 15; // PAL 25 FPS often drifts on WEB streams
+
+            return score;
+        };
+
+        matches.sort((a, b) => scoreSubtitleForStream(b) - scoreSubtitleForStream(a));
+
         listContainer.innerHTML = '';
 
         matches.slice(0, 50).forEach((sub, idx) => {
             const item = document.createElement('div');
+            const subScore = scoreSubtitleForStream(sub);
+            const isWebBestMatch = subScore >= 20;
+
             item.style.cssText = `
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
-                background: rgba(255, 255, 255, 0.05);
-                border: 1px solid rgba(255, 255, 255, 0.1);
+                background: ${isWebBestMatch ? 'rgba(70, 211, 105, 0.08)' : 'rgba(255, 255, 255, 0.05)'};
+                border: 1px solid ${isWebBestMatch ? 'rgba(70, 211, 105, 0.35)' : 'rgba(255, 255, 255, 0.1)'};
                 border-radius: 12px;
                 padding: 0.75rem 1rem;
                 gap: 0.75rem;
-                transition: all 0.2s;
             `;
 
-            const langTitle = langNameMap[sub.lang] || sub.lang.toUpperCase();
-            const fileName = sub.subtitleFileName || sub.movieReleaseName || `Subtitle #${idx + 1}`;
+            const langTitle = langNameMap[String(sub.lang || '').toLowerCase()] || (sub.lang || 'SUB').toUpperCase();
+            const fileName = sub.subtitleFileName || sub.movieReleaseName || sub.SubFileName || sub.file_name || `${this.currentMedia.title} (${langTitle}) #${idx + 1}`;
             const isCurrent = this.activeSubtitle && this.activeSubtitle.url === sub.url;
+            const activeServer = this.servers[this.currentServerIndex] || {};
 
             item.innerHTML = `
                 <div style="flex:1;overflow:hidden;">
-                    <div style="display:flex;align-items:center;gap:0.5rem;margin-bottom:0.25rem;">
-                        <span style="font-size:0.75rem;font-weight:700;padding:2px 8px;border-radius:6px;background:${isCurrent ? '#46d369' : '#e50914'};color:#fff;text-transform:uppercase;">
+                    <div style="display:flex;align-items:center;flex-wrap:wrap;gap:0.45rem;margin-bottom:0.25rem;">
+                        <span style="font-size:0.73rem;font-weight:700;padding:2px 8px;border-radius:6px;background:${isCurrent ? '#46d369' : '#e50914'};color:#fff;text-transform:uppercase;">
                             ${sub.lang}
                         </span>
-                        <span style="font-size:0.9rem;font-weight:600;color:#fff;">${langTitle}</span>
-                        ${sub.fpsMilli ? `<span style="font-size:0.75rem;color:var(--text-muted,#888);">${(sub.fpsMilli/1000).toFixed(1)} FPS</span>` : ''}
+                        <span style="font-size:0.88rem;font-weight:600;color:#fff;">${langTitle}</span>
+                        ${isWebBestMatch ? `<span style="font-size:0.7rem;font-weight:800;padding:2px 7px;border-radius:6px;background:rgba(70,211,105,0.2);color:#86efac;">⭐ Best Sync (WEB)</span>` : ''}
+                        ${sub.fpsMilli ? `<span style="font-size:0.73rem;color:var(--text-muted,#888);">${(sub.fpsMilli/1000).toFixed(3).replace(/\.?0+$/,'')} FPS</span>` : ''}
                     </div>
                     <div style="font-size:0.78rem;color:var(--text-muted,#aaa);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
                         ${fileName}
                     </div>
                 </div>
-                <div style="display:flex;gap:0.4rem;align-items:center;">
-                    <a href="${sub.url}" download="${fileName}" target="_blank" title="Download .srt" style="background:rgba(255,255,255,0.1);border:none;color:#fff;padding:0.45rem 0.7rem;border-radius:8px;font-size:0.8rem;text-decoration:none;display:inline-flex;align-items:center;">
-                        💾 .srt
-                    </a>
+                <div style="display:flex;gap:0.4rem;align-items:center;flex-wrap:wrap;justify-content:flex-end;">
+                    ${activeServer.supportsSubInject ? `<button class="inject-sub-btn" title="Masukkan terus ke dalam menu CC Media Player" style="background:rgba(59,130,246,0.22);border:1px solid rgba(59,130,246,0.5);color:#93c5fd;font-weight:600;padding:0.45rem 0.7rem;border-radius:8px;font-size:0.78rem;cursor:pointer;">🎬 Ke Player</button>` : ''}
                     <button class="apply-sub-btn" style="background:${isCurrent ? '#46d369' : 'var(--accent-red,#e50914)'};border:none;color:#fff;font-weight:600;padding:0.45rem 0.9rem;border-radius:8px;font-size:0.8rem;cursor:pointer;">
                         ${isCurrent ? '✓ Digunakan' : 'Gunakan'}
                     </button>
                 </div>
             `;
+
+            const injectBtn = item.querySelector('.inject-sub-btn');
+            if (injectBtn) {
+                injectBtn.onclick = (e) => {
+                    e.preventDefault();
+                    this.disableCustomSubtitle();
+                    const modal = document.getElementById('player-subtitle-modal');
+                    if (modal) modal.classList.add('hidden');
+                    this.loadIframe({ url: sub.url, label: langTitle });
+                    if (window.netflixApp && typeof window.netflixApp.showToast === 'function') {
+                        window.netflixApp.showToast(`🎬 Subtitle "${langTitle}" dimasukkan terus ke dalam Media Player!`);
+                    }
+                };
+            }
 
             const applyBtn = item.querySelector('.apply-sub-btn');
             if (applyBtn) {
@@ -599,21 +1364,65 @@ class NetflixPlayer {
         });
     }
 
-    async applyCustomSubtitle(sub, langTitle) {
-        this.activeSubtitle = {
-            url: sub.url,
-            label: langTitle,
-            lang: sub.lang
-        };
+    populateCuePicker(cues) {
+        const cuePicker = document.getElementById('sub-cue-picker');
+        if (!cuePicker) return;
+        cuePicker.innerHTML = '';
+        const frag = document.createDocumentFragment();
+        const placeholder = document.createElement('option');
+        placeholder.value = '';
+        placeholder.textContent = '🎯 Pilih Ayat Sekarang...';
+        frag.appendChild(placeholder);
+
+        cues.forEach((cue, idx) => {
+            const opt = document.createElement('option');
+            opt.value = String(idx);
+            const cleanLine = cue.text.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+            const shortText = cleanLine.length > 42 ? cleanLine.slice(0, 42) + '…' : cleanLine;
+            opt.textContent = `[${this.formatClockMMSS(cue.start)}] ${shortText}`;
+            frag.appendChild(opt);
+        });
+        cuePicker.appendChild(frag);
+    }
+
+    activateParsedSubtitles(rawText, metaInfo) {
+        const cues = this.parseSRT(rawText);
+        if (!cues || cues.length === 0) return;
+
+        this.activeSubtitle = metaInfo;
+        this.parsedCues = cues;
+        this.subtitleDelay = 0;
+        this.fpsModeIndex = 0;
+        this.populateCuePicker(cues);
 
         const subBtn = document.getElementById('player-subtitle-search-btn');
         if (subBtn) {
-            subBtn.innerHTML = `💬 Sub: ${sub.lang.toUpperCase()} ✓`;
+            subBtn.innerHTML = `💬 Sub: ${(metaInfo.lang || 'ON').toUpperCase()} ✓`;
             subBtn.style.background = '#46d369';
             subBtn.style.color = '#000';
             subBtn.style.fontWeight = '700';
         }
 
+        if (this.subSyncToggleBtn) this.subSyncToggleBtn.classList.remove('hidden');
+        const disableBtn = document.getElementById('sub-disable-btn');
+        if (disableBtn) disableBtn.classList.remove('hidden');
+
+        // Only auto-open manual sync bar if server doesn't have automatic postMessage sync!
+        if (this.hasLivePostMessageSync) {
+            if (this.subSyncBar) this.subSyncBar.classList.add('hidden');
+            if (window.netflixApp && typeof window.netflixApp.showToast === 'function') {
+                window.netflixApp.showToast('🟢 Subtitle Auto-Sync Aktif!');
+            }
+        } else if (this.subSyncBar) {
+            this.subSyncBar.classList.remove('hidden');
+            this.refreshSyncBarReadout();
+        }
+
+        this.startLocalSubtitleTimer();
+        this.updateSubtitleOverlay();
+    }
+
+    async applyCustomSubtitle(sub, langTitle) {
         // Close modal without resetting/black screening the video iframe
         const modal = document.getElementById('player-subtitle-modal');
         if (modal) modal.classList.add('hidden');
@@ -623,10 +1432,13 @@ class NetflixPlayer {
             const resp = await fetch(sub.url);
             if (resp.ok) {
                 const srtContent = await resp.text();
-                this.parsedCues = this.parseSRT(srtContent);
-                this.startLocalSubtitleTimer();
+                this.activateParsedSubtitles(srtContent, {
+                    url: sub.url,
+                    label: langTitle,
+                    lang: sub.lang
+                });
             }
-        } catch(e) {
+        } catch (e) {
             console.warn('Could not load SRT for live overlay:', e);
         }
     }
@@ -634,55 +1446,81 @@ class NetflixPlayer {
     parseSRT(data) {
         const cues = [];
         if (!data) return cues;
-        const normalized = data.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-        const blocks = normalized.split('\n\n');
+        const normalized = data
+            .replace(/^\uFEFF/, '')
+            .replace(/\r\n/g, '\n')
+            .replace(/\r/g, '\n')
+            .replace(/^WEBVTT[^\n]*\n+/i, '');
+        const blocks = normalized.split(/\n\s*\n/);
 
         const parseTime = (timeStr) => {
             if (!timeStr) return 0;
-            const parts = timeStr.trim().split(':');
-            if (parts.length < 3) return 0;
-            const hrs = parseFloat(parts[0]) || 0;
-            const mins = parseFloat(parts[1]) || 0;
-            const secParts = parts[2].split(/[,.]/);
-            const secs = parseFloat(secParts[0]) || 0;
-            const millis = parseFloat(secParts[1] || 0) / 1000;
-            return (hrs * 3600) + (mins * 60) + secs + millis;
+            const clean = timeStr.trim().split(/\s+/)[0];
+            const parts = clean.split(':');
+            if (parts.length === 3) {
+                const hrs = parseFloat(parts[0]) || 0;
+                const mins = parseFloat(parts[1]) || 0;
+                const secParts = parts[2].split(/[,.]/);
+                const secs = parseFloat(secParts[0]) || 0;
+                const millis = parseFloat((secParts[1] || '0').padEnd(3, '0').slice(0, 3)) / 1000;
+                return (hrs * 3600) + (mins * 60) + secs + millis;
+            } else if (parts.length === 2) {
+                const mins = parseFloat(parts[0]) || 0;
+                const secParts = parts[1].split(/[,.]/);
+                const secs = parseFloat(secParts[0]) || 0;
+                const millis = parseFloat((secParts[1] || '0').padEnd(3, '0').slice(0, 3)) / 1000;
+                return (mins * 60) + secs + millis;
+            }
+            return 0;
         };
 
         for (const block of blocks) {
             const lines = block.trim().split('\n');
             if (lines.length >= 2) {
-                const timeLineIndex = lines[0].includes('-->') ? 0 : 1;
-                const timeLine = lines[timeLineIndex];
-                if (timeLine && timeLine.includes('-->')) {
-                    const [startStr, endStr] = timeLine.split('-->');
-                    const textLines = lines.slice(timeLineIndex + 1).join('<br>');
-                    cues.push({
-                        start: parseTime(startStr),
-                        end: parseTime(endStr),
-                        text: textLines
-                    });
+                const timeLineIndex = lines.findIndex(l => l.includes('-->'));
+                if (timeLineIndex !== -1) {
+                    const [startStr, endStr] = lines[timeLineIndex].split('-->');
+                    const textLines = lines
+                        .slice(timeLineIndex + 1)
+                        .join('<br>')
+                        .replace(/\{\\[^}]*\}/g, '') // Strip ASS override tags like {\an8}
+                        .trim();
+                    if (textLines) {
+                        cues.push({
+                            start: parseTime(startStr),
+                            end: parseTime(endStr),
+                            text: textLines
+                        });
+                    }
                 }
             }
         }
         return cues;
     }
 
-    close() {
-        this.stopLocalSubtitleTimer();
-        this.parsedCues = [];
-        const overlay = document.getElementById('player-subtitle-overlay');
-        if (overlay) overlay.classList.add('hidden');
+    close(fromPopState = false) {
+        clearTimeout(this.barHideTimer);
+        this.disableCustomSubtitle();
+        if (this.wakePill) this.wakePill.classList.add('hidden');
+        if (this.playerTopBar) this.playerTopBar.classList.remove('bar-hidden');
 
         if (this.playerIframe) {
             this.playerIframe.src = 'about:blank';
         }
         if (this.playerView) {
             this.playerView.classList.add('hidden');
+            document.body.classList.remove('player-active');
             document.body.style.overflow = '';
         }
-        if (document.fullscreenElement) {
-            document.exitFullscreen().catch(() => {});
+
+        // Only exit fullscreen if player auto-entered it AND not on a dedicated Smart TV where full-app mode is preferred
+        if (!this.wasFullscreenBeforePlay && window.devflixFullscreen.isActive() && !(window.netflixApp && window.netflixApp.isTVDevice)) {
+            window.devflixFullscreen.exit();
+        }
+
+        if (this.pushedHistoryState && !fromPopState) {
+            this.pushedHistoryState = false;
+            try { history.back(); } catch (e) {}
         }
     }
 

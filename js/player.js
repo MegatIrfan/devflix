@@ -881,23 +881,53 @@ class NetflixPlayer {
     async resolveTmdbIdIfNeeded(reloadAfter = false) {
         if (!this.currentMedia || this.currentMedia.tmdbId || !this.currentMedia.id) return;
         this.tmdbResolveAttempted = true;
+        const rawId = String(this.currentMedia.id).trim();
+
+        // If ID is already numeric, it is already a TMDB ID
+        if (/^\d+$/.test(rawId)) {
+            this.currentMedia.tmdbId = rawId;
+            return;
+        }
+
         const type = this.currentMedia.type === 'series' ? 'series' : 'movie';
         try {
-            const res = await fetch(`https://v3-cinemeta.strem.io/meta/${type}/${encodeURIComponent(this.currentMedia.id)}.json`);
+            // 1. Primary: Cinemeta metadata (returns moviedb_id for almost all titles)
+            const res = await fetch(`https://v3-cinemeta.strem.io/meta/${type}/${encodeURIComponent(rawId)}.json`);
             if (res.ok) {
                 const data = await res.json();
                 if (data && data.meta && (data.meta.moviedb_id || data.meta.tmdbId)) {
                     this.currentMedia.tmdbId = data.meta.moviedb_id || data.meta.tmdbId;
-                    if (reloadAfter) {
-                        const activeServer = this.servers[this.currentServerIndex];
-                        if (activeServer && activeServer.usesTmdb) {
-                            this.loadIframe();
-                        }
-                    }
                 }
             }
         } catch (e) {
-            console.warn('TMDB resolution notice:', e);
+            console.warn('Cinemeta TMDB resolution notice:', e);
+        }
+
+        // 2. Fallback: Wikidata SPARQL (maps IMDb P345 -> TMDB Movie P4947 / TV P4985 with zero API key)
+        if (!this.currentMedia.tmdbId && /^tt\d+$/i.test(rawId)) {
+            try {
+                const prop = type === 'series' ? 'wdt:P4985' : 'wdt:P4947';
+                const sparql = `SELECT ?tmdb WHERE { ?item wdt:P345 "${rawId}" ; ${prop} ?tmdb . } LIMIT 1`;
+                const wdRes = await fetch(`https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`, {
+                    headers: { 'Accept': 'application/sparql-results+json' }
+                });
+                if (wdRes.ok) {
+                    const wdData = await wdRes.json();
+                    const bindings = wdData && wdData.results && wdData.results.bindings;
+                    if (bindings && bindings[0] && bindings[0].tmdb && bindings[0].tmdb.value) {
+                        this.currentMedia.tmdbId = bindings[0].tmdb.value;
+                    }
+                }
+            } catch (e) {
+                console.warn('Wikidata TMDB resolution notice:', e);
+            }
+        }
+
+        if (reloadAfter && this.currentMedia.tmdbId) {
+            const activeServer = this.servers[this.currentServerIndex];
+            if (activeServer && activeServer.usesTmdb) {
+                this.loadIframe();
+            }
         }
     }
 

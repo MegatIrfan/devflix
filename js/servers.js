@@ -90,10 +90,7 @@ const STREAM_SERVERS = [
                 if (startAt > 5) url += `&progress=${Math.floor(startAt)}`;
                 return url;
             }
-            // Fallback to VidFast 1080p Auto-Sync if only IMDb ID is available
-            let fb = `https://vidfast.pro/movie/${id}?autoPlay=true&theme=e50914`;
-            if (startAt > 5) fb += `&startAt=${Math.floor(startAt)}`;
-            return fb;
+            return `https://vidsrc.su/embed/movie/${id}`;
         },
         getTvUrl: (id, season, episode, startAt = 0, tmdbId = null) => {
             if (tmdbId) {
@@ -101,22 +98,21 @@ const STREAM_SERVERS = [
                 if (startAt > 5) url += `&progress=${Math.floor(startAt)}`;
                 return url;
             }
-            let fb = `https://vidfast.pro/tv/${id}/${season}/${episode}?autoPlay=true&theme=e50914`;
-            if (startAt > 5) fb += `&startAt=${Math.floor(startAt)}`;
-            return fb;
+            return `https://vidsrc.su/embed/tv/${id}/${season}/${episode}`;
         }
     },
     {
-        id: 'vidfast-pro',
-        name: 'Server 5 (VidFast 1080p Pro - Auto-Sync Sub)',
-        badge: '1080p • Auto-Sync',
+        id: 'vidfast-vc',
+        name: 'Server 5 (VidFast VC - 1080p TMDB Auto-Sync)',
+        badge: '1080p • TMDB • Auto-Sync',
         supportsTv: true,
         supportsStartAt: true,
         supportsSubInject: true,
         usesTmdb: true,
+        requiresTmdb: true,
         getMovieUrl: (id, startAt = 0, tmdbId = null, customSub = null) => {
             const playId = tmdbId || id;
-            let url = `https://vidfast.pro/movie/${playId}?autoPlay=true&theme=e50914`;
+            let url = `https://vidfast.vc/movie/${playId}?autoPlay=true&theme=e50914`;
             if (startAt > 5) url += `&startAt=${Math.floor(startAt)}`;
             if (customSub && customSub.url) {
                 url += `&sub_file=${encodeURIComponent(customSub.url)}&sub_label=${encodeURIComponent(customSub.label || 'Malay')}`;
@@ -125,7 +121,7 @@ const STREAM_SERVERS = [
         },
         getTvUrl: (id, season, episode, startAt = 0, tmdbId = null, customSub = null) => {
             const playId = tmdbId || id;
-            let url = `https://vidfast.pro/tv/${playId}/${season}/${episode}?autoPlay=true&theme=e50914&nextButton=true`;
+            let url = `https://vidfast.vc/tv/${playId}/${season}/${episode}?autoPlay=true&theme=e50914&nextButton=true`;
             if (startAt > 5) url += `&startAt=${Math.floor(startAt)}`;
             if (customSub && customSub.url) {
                 url += `&sub_file=${encodeURIComponent(customSub.url)}&sub_label=${encodeURIComponent(customSub.label || 'Malay')}`;
@@ -150,25 +146,9 @@ const STREAM_SERVERS = [
         }
     },
     {
-        id: '2embed',
-        name: 'Server 7 (2Embed Ultra - TV Series Ready)',
-        badge: 'High Reliability',
-        supportsTv: true,
-        supportsStartAt: false,
-        usesTmdb: true,
-        getMovieUrl: (id, startAt = 0, tmdbId = null) => {
-            const playId = tmdbId || id;
-            return `https://2embed.skin/embed/${playId}`;
-        },
-        getTvUrl: (id, season, episode, startAt = 0, tmdbId = null) => {
-            const playId = tmdbId || id;
-            return `https://2embed.skin/embedtv/${playId}&s=${season}&e=${episode}`;
-        }
-    },
-    {
         id: 'vidsrc-su',
-        name: 'Server 8 (VidSrc SU - Backup 1080p)',
-        badge: 'Backup 1080p',
+        name: 'Server 7 (VidSrc SU - 1080p Backup)',
+        badge: 'Zero Ads / 1080p',
         supportsTv: true,
         supportsStartAt: false,
         supportsSubInject: true,
@@ -212,6 +192,22 @@ const STREAM_SERVERS = [
         supportsTv: true,
         getMovieUrl: (id) => `https://vidsrc.in/embed/movie?imdb=${id}`,
         getTvUrl: (id, season, episode) => `https://vidsrc.in/embed/tv?imdb=${id}&season=${season}&episode=${episode}`
+    },
+    {
+        id: '2embed',
+        name: 'Server 10 (2Embed Ultra - TV Series Ready)',
+        badge: 'Backup Source',
+        supportsTv: true,
+        supportsStartAt: false,
+        usesTmdb: true,
+        getMovieUrl: (id, startAt = 0, tmdbId = null) => {
+            const playId = tmdbId || id;
+            return `https://2embed.skin/embed/${playId}`;
+        },
+        getTvUrl: (id, season, episode, startAt = 0, tmdbId = null) => {
+            const playId = tmdbId || id;
+            return `https://2embed.skin/embedtv/${playId}&s=${season}&e=${episode}`;
+        }
     }
 ];
 

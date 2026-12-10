@@ -3,7 +3,7 @@
 //  - App shell (HTML/CSS/JS/icons): network-first, fall back to cache when offline
 //  - Navigations: fall back to cached index.html when offline
 //  - Cross-origin requests (TMDB images, streaming embeds, APIs): never intercepted
-const CACHE_NAME = 'devflix-cache-v11';
+const CACHE_NAME = 'devflix-cache-v14';
 const ASSETS = [
     './',
     './index.html',

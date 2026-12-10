@@ -1391,6 +1391,7 @@ class NetflixApp {
         this.trendingMovies = shuffleArray(this.allTitles).filter(m => !this.top10Movies.some(t => t.id === m.id)).slice(0, 18);
         this.currentHero = this.latestMovies[0] || this.top10Movies[0];
         this.renderAllRails();
+        this.buildHeroSlides();
         if (this.currentHero) this.updateHeroDisplay(this.currentHero, false);
     }
 
@@ -1506,6 +1507,9 @@ class NetflixApp {
     }
 
     setupHeroBillboard() {
+        this.heroSlides = [];
+        this.heroSlideIndex = 0;
+        this.buildHeroSlides();
         this.updateHeroDisplay(this.currentHero, false);
 
         const banner = document.getElementById('hero-billboard');
@@ -1527,6 +1531,68 @@ class NetflixApp {
                     this.stopBackgroundVideo();
                 }, 1500);
             });
+
+            // Touch swipe left / right on mobile & tablet to browse featured movies
+            let touchStartX = 0;
+            let touchStartY = 0;
+            let touchMoved = false;
+
+            banner.addEventListener('touchstart', (e) => {
+                if (!e.touches || e.touches.length !== 1) return;
+                touchStartX = e.touches[0].clientX;
+                touchStartY = e.touches[0].clientY;
+                touchMoved = true;
+            }, { passive: true });
+
+            banner.addEventListener('touchend', (e) => {
+                if (!touchMoved || !e.changedTouches || !e.changedTouches.length) return;
+                touchMoved = false;
+                const dx = e.changedTouches[0].clientX - touchStartX;
+                const dy = e.changedTouches[0].clientY - touchStartY;
+                // Horizontal swipe threshold (avoids triggering on vertical page scroll)
+                if (Math.abs(dx) >= 42 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+                    this.stepHeroSlide(dx < 0 ? 1 : -1);
+                }
+            }, { passive: true });
+
+            // Mouse drag left / right on desktop
+            let mouseDownX = null;
+            let mouseDownY = null;
+            banner.addEventListener('mousedown', (e) => {
+                if (e.button !== 0 || e.target.closest('button, a, input, select')) return;
+                mouseDownX = e.clientX;
+                mouseDownY = e.clientY;
+            });
+            banner.addEventListener('mouseup', (e) => {
+                if (mouseDownX === null) return;
+                const dx = e.clientX - mouseDownX;
+                const dy = e.clientY - mouseDownY;
+                mouseDownX = null;
+                mouseDownY = null;
+                if (Math.abs(dx) >= 55 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+                    this.stepHeroSlide(dx < 0 ? 1 : -1);
+                }
+            });
+            banner.addEventListener('mouseleave', () => {
+                mouseDownX = null;
+                mouseDownY = null;
+            });
+        }
+
+        const prevBtn = document.getElementById('hero-prev-btn');
+        if (prevBtn) {
+            prevBtn.onclick = (e) => {
+                e.stopPropagation();
+                this.stepHeroSlide(-1);
+            };
+        }
+
+        const nextBtn = document.getElementById('hero-next-btn');
+        if (nextBtn) {
+            nextBtn.onclick = (e) => {
+                e.stopPropagation();
+                this.stepHeroSlide(1);
+            };
         }
 
         const playBtn = document.getElementById('hero-play-button');
@@ -1555,6 +1621,76 @@ class NetflixApp {
                 e.stopPropagation();
                 this.playBackgroundVideo(this.currentHero);
             };
+        }
+    }
+
+    buildHeroSlides() {
+        const pool = [
+            this.currentHero,
+            ...(this.latestMovies || []),
+            ...(this.top10Movies || []),
+            ...(this.popularSeries || []),
+            ...(this.trendingMovies || [])
+        ].filter(Boolean);
+
+        const seen = new Set();
+        const slides = [];
+        for (const item of pool) {
+            if (!item || !item.id || seen.has(item.id)) continue;
+            seen.add(item.id);
+            slides.push(item);
+            if (slides.length >= 8) break;
+        }
+        this.heroSlides = slides;
+        const curIdx = this.currentHero ? slides.findIndex(s => s.id === this.currentHero.id) : 0;
+        this.heroSlideIndex = curIdx >= 0 ? curIdx : 0;
+        this.renderHeroDots();
+    }
+
+    renderHeroDots() {
+        const dotsWrap = document.getElementById('hero-card-dots');
+        if (!dotsWrap || !this.heroSlides || this.heroSlides.length === 0) return;
+        dotsWrap.innerHTML = '';
+        this.heroSlides.forEach((slide, idx) => {
+            const dot = document.createElement('button');
+            dot.type = 'button';
+            dot.className = 'dot' + (idx === this.heroSlideIndex ? ' active' : '');
+            dot.setAttribute('aria-label', `Featured ${idx + 1}: ${slide.title || ''}`);
+            dot.onclick = (e) => {
+                e.stopPropagation();
+                const dir = idx >= this.heroSlideIndex ? 1 : -1;
+                this.goToHeroSlide(idx, dir);
+            };
+            dotsWrap.appendChild(dot);
+        });
+    }
+
+    stepHeroSlide(delta) {
+        if (!this.heroSlides || this.heroSlides.length <= 1) {
+            this.buildHeroSlides();
+        }
+        if (!this.heroSlides || this.heroSlides.length <= 1) return;
+        const len = this.heroSlides.length;
+        const nextIdx = (this.heroSlideIndex + delta + len) % len;
+        this.goToHeroSlide(nextIdx, delta >= 0 ? 1 : -1);
+    }
+
+    goToHeroSlide(index, direction = 1) {
+        if (!this.heroSlides || !this.heroSlides[index]) return;
+        clearTimeout(this.heroVideoTimer);
+        this.stopBackgroundVideo();
+
+        this.heroSlideIndex = index;
+        const item = this.heroSlides[index];
+        this.updateHeroDisplay(item, false);
+        this.renderHeroDots();
+
+        const banner = document.getElementById('hero-billboard');
+        if (banner) {
+            const cls = direction >= 0 ? 'hero-anim-next' : 'hero-anim-prev';
+            banner.classList.remove('hero-anim-next', 'hero-anim-prev');
+            void banner.offsetWidth; // restart keyframe
+            banner.classList.add(cls);
         }
     }
 

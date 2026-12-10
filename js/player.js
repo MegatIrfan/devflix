@@ -9,13 +9,18 @@ window.devflixFullscreen = {
         return (
             document.fullscreenElement ||
             document.webkitFullscreenElement ||
+            document.webkitCurrentFullScreenElement ||
             document.mozFullScreenElement ||
             document.msFullscreenElement ||
             null
         );
     },
     isActive() {
-        return Boolean(this.getElement());
+        return Boolean(
+            this.getElement() ||
+            document.webkitIsFullScreen ||
+            document.mozFullScreen
+        );
     },
     lockLandscapeOnMobile() {
         try {
@@ -61,12 +66,14 @@ window.devflixFullscreen = {
         }
     },
     exit() {
-        if (!this.isActive()) return;
         try {
             if (document.exitFullscreen) {
-                document.exitFullscreen().catch(() => {});
+                const p = document.exitFullscreen();
+                if (p && typeof p.catch === 'function') p.catch(() => {});
             } else if (document.webkitExitFullscreen) {
                 document.webkitExitFullscreen();
+            } else if (document.webkitCancelFullScreen) {
+                document.webkitCancelFullScreen();
             } else if (document.mozCancelFullScreen) {
                 document.mozCancelFullScreen();
             } else if (document.msExitFullscreen) {
@@ -81,7 +88,7 @@ window.devflixFullscreen = {
     },
     toggle(targetEl) {
         const el = targetEl || document.documentElement;
-        if (this.isActive() && this.getElement() === el) {
+        if (this.isActive()) {
             this.exit();
         } else {
             this.enter(el, true).catch(() => {});
@@ -145,6 +152,10 @@ class NetflixPlayer {
         this.subFsPrompt = document.getElementById('player-sub-fs-prompt');
         this.subFsPromptTimer = null;
         this._upgradingFullscreen = false;
+        this._wasDocFullscreen = false;
+        this._exitingFullscreen = false;
+        this._exitAttempts = 0;
+        this._fsResetTimer = null;
 
         this.populateServerOptions();
         this.bindEvents();
@@ -765,6 +776,11 @@ class NetflixPlayer {
                     subModal.classList.add('hidden');
                     return;
                 }
+                if (e.key === 'Escape' && window.devflixFullscreen.isActive()) {
+                    e.preventDefault();
+                    window.devflixFullscreen.exit();
+                    return;
+                }
                 e.preventDefault();
                 this.close();
             } else if (this.playerTopBar && this.playerTopBar.classList.contains('bar-hidden')) {
@@ -837,7 +853,13 @@ class NetflixPlayer {
             this.fullscreenBtn.onclick = (e) => {
                 e.stopPropagation();
                 this.hideSubFullscreenPrompt();
-                window.devflixFullscreen.toggle(document.documentElement);
+                this._upgradingFullscreen = false;
+                if (window.devflixFullscreen.isActive()) {
+                    this.startFullscreenExit();
+                } else {
+                    this._exitingFullscreen = false;
+                    window.devflixFullscreen.enter(document.documentElement, true).catch(() => {});
+                }
                 this.hideTopBar();
             };
         }
@@ -849,6 +871,8 @@ class NetflixPlayer {
             subFsBtn.onclick = (e) => {
                 e.stopPropagation();
                 this.hideSubFullscreenPrompt();
+                this._exitingFullscreen = false;
+                this._upgradingFullscreen = false;
                 window.devflixFullscreen.enter(document.documentElement, true).catch(() => {});
                 this.hideTopBar();
             };
@@ -860,14 +884,58 @@ class NetflixPlayer {
             };
         }
 
-        document.addEventListener('fullscreenchange', () => this.handleFullscreenChange());
-        document.addEventListener('webkitfullscreenchange', () => this.handleFullscreenChange());
-        document.addEventListener('mozfullscreenchange', () => this.handleFullscreenChange());
+        // Register only ONE fullscreenchange event so Chromium doesn't fire both standard + webkit twice
+        if ('onfullscreenchange' in document) {
+            document.addEventListener('fullscreenchange', () => this.handleFullscreenChange());
+        } else if ('onwebkitfullscreenchange' in document) {
+            document.addEventListener('webkitfullscreenchange', () => this.handleFullscreenChange());
+        } else if ('onmozfullscreenchange' in document) {
+            document.addEventListener('mozfullscreenchange', () => this.handleFullscreenChange());
+        }
+    }
+
+    startFullscreenExit() {
+        clearTimeout(this._fsResetTimer);
+        this._exitingFullscreen = true;
+        this._exitAttempts = 1;
+        this._wasDocFullscreen = false;
+        this._upgradingFullscreen = false;
+        window.devflixFullscreen.exit();
+        // Safety reset so stale flags can never block future fullscreen entries
+        this._fsResetTimer = setTimeout(() => {
+            this._exitingFullscreen = false;
+            this._upgradingFullscreen = false;
+            this._exitAttempts = 0;
+        }, 600);
     }
 
     handleFullscreenChange() {
         this.syncFullscreenLabels();
         const fsEl = window.devflixFullscreen.getElement();
+
+        // If we are draining a nested fullscreen stack (e.g. [html, iframe] -> [html] -> []),
+        // keep exiting until completely out of fullscreen (max 3 pops).
+        if (this._exitingFullscreen) {
+            if (fsEl && this._exitAttempts < 3) {
+                this._exitAttempts++;
+                window.devflixFullscreen.exit();
+            } else {
+                clearTimeout(this._fsResetTimer);
+                this._exitingFullscreen = false;
+                this._exitAttempts = 0;
+                this._wasDocFullscreen = Boolean(fsEl && fsEl !== this.playerIframe);
+                this._upgradingFullscreen = false;
+            }
+            return;
+        }
+
+        // If user was ALREADY in DevFlix document fullscreen and clicked the video iframe's
+        // fullscreen button expecting to exit, drain the entire fullscreen stack cleanly!
+        if (fsEl && this.playerIframe && fsEl === this.playerIframe && this._wasDocFullscreen) {
+            this.hideSubFullscreenPrompt();
+            this.startFullscreenExit();
+            return;
+        }
 
         // When user clicks fullscreen inside the video iframe while custom subtitles are active,
         // the browser hides all parent overlays. Automatically upgrade to document fullscreen so
@@ -885,22 +953,29 @@ class NetflixPlayer {
             window.devflixFullscreen.enter(document.documentElement, true)
                 .then(() => {
                     this._upgradingFullscreen = false;
+                    this._wasDocFullscreen = true;
                     this.hideSubFullscreenPrompt();
                     this.hideTopBar();
                 })
                 .catch(() => {
                     this._upgradingFullscreen = false;
-                    window.devflixFullscreen.exit();
+                    this.startFullscreenExit();
                     this.showSubFullscreenPrompt();
                 });
             return;
         }
+
+        this._wasDocFullscreen = Boolean(fsEl && fsEl !== this.playerIframe);
 
         if (fsEl && fsEl !== this.playerIframe) {
             this.hideSubFullscreenPrompt();
         }
 
         if (!fsEl) {
+            clearTimeout(this._fsResetTimer);
+            this._exitingFullscreen = false;
+            this._upgradingFullscreen = false;
+            this._exitAttempts = 0;
             try {
                 if (screen.orientation && typeof screen.orientation.unlock === 'function') {
                     screen.orientation.unlock();

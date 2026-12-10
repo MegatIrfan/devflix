@@ -5,30 +5,60 @@
 
 // Cross-Browser Smart TV Fullscreen Helper (WebKit, Tizen, WebOS, Android TV, Standard)
 window.devflixFullscreen = {
-    isActive() {
-        return Boolean(
+    getElement() {
+        return (
             document.fullscreenElement ||
             document.webkitFullscreenElement ||
             document.mozFullScreenElement ||
-            document.msFullscreenElement
+            document.msFullscreenElement ||
+            null
         );
     },
-    enter(targetEl) {
-        const el = targetEl || document.documentElement;
-        if (!el || this.isActive()) return;
+    isActive() {
+        return Boolean(this.getElement());
+    },
+    lockLandscapeOnMobile() {
         try {
-            if (el.requestFullscreen) {
-                el.requestFullscreen({ navigationUI: 'hide' }).catch(() => {
-                    try { el.requestFullscreen().catch(() => {}); } catch (e) {}
-                });
-            } else if (el.webkitRequestFullscreen) {
-                el.webkitRequestFullscreen();
-            } else if (el.mozRequestFullScreen) {
-                el.mozRequestFullScreen();
-            } else if (el.msRequestFullscreen) {
-                el.msRequestFullscreen();
+            const isPhone = window.matchMedia &&
+                window.matchMedia('(pointer: coarse)').matches &&
+                Math.min(window.innerWidth, window.innerHeight) < 768;
+            if (isPhone && screen.orientation && typeof screen.orientation.lock === 'function') {
+                screen.orientation.lock('landscape').catch(() => {});
             }
         } catch (e) {}
+    },
+    enter(targetEl, force = false) {
+        const el = targetEl || document.documentElement;
+        if (!el) return Promise.reject(new Error('No fullscreen target'));
+        if (!force && this.getElement() === el) return Promise.resolve();
+        try {
+            if (el.requestFullscreen) {
+                return el.requestFullscreen({ navigationUI: 'hide' })
+                    .catch(() => el.requestFullscreen())
+                    .then(() => { this.lockLandscapeOnMobile(); });
+            } else if (el.webkitRequestFullscreen) {
+                el.webkitRequestFullscreen();
+                return new Promise((resolve, reject) => {
+                    setTimeout(() => {
+                        if (this.getElement() === el) {
+                            this.lockLandscapeOnMobile();
+                            resolve();
+                        } else {
+                            reject(new Error('webkitFullscreen blocked'));
+                        }
+                    }, 150);
+                });
+            } else if (el.mozRequestFullScreen) {
+                el.mozRequestFullScreen();
+                return Promise.resolve();
+            } else if (el.msRequestFullscreen) {
+                el.msRequestFullscreen();
+                return Promise.resolve();
+            }
+            return Promise.reject(new Error('Fullscreen API unavailable'));
+        } catch (e) {
+            return Promise.reject(e);
+        }
     },
     exit() {
         if (!this.isActive()) return;
@@ -43,12 +73,18 @@ window.devflixFullscreen = {
                 document.msExitFullscreen();
             }
         } catch (e) {}
+        try {
+            if (screen.orientation && typeof screen.orientation.unlock === 'function') {
+                screen.orientation.unlock();
+            }
+        } catch (e) {}
     },
     toggle(targetEl) {
-        if (this.isActive()) {
+        const el = targetEl || document.documentElement;
+        if (this.isActive() && this.getElement() === el) {
             this.exit();
         } else {
-            this.enter(targetEl || document.documentElement);
+            this.enter(el, true).catch(() => {});
         }
     }
 };
@@ -106,6 +142,9 @@ class NetflixPlayer {
         this.adShieldBadge = document.getElementById('adshield-status');
         this.subSyncToggleBtn = document.getElementById('player-sub-sync-toggle-btn');
         this.subSyncBar = document.getElementById('player-sub-sync-bar');
+        this.subFsPrompt = document.getElementById('player-sub-fs-prompt');
+        this.subFsPromptTimer = null;
+        this._upgradingFullscreen = false;
 
         this.populateServerOptions();
         this.bindEvents();
@@ -155,7 +194,13 @@ class NetflixPlayer {
     syncFullscreenLabels() {
         const isFs = window.devflixFullscreen.isActive();
         if (this.fullscreenLabel) {
-            this.fullscreenLabel.textContent = isFs ? '✕ Exit Full' : '⛶ Fullscreen';
+            this.fullscreenLabel.textContent = isFs ? 'Exit Full Screen' : 'Full Screen';
+        }
+        if (this.fullscreenBtn) {
+            this.fullscreenBtn.classList.toggle('is-fs', isFs);
+        }
+        if (this.playerView) {
+            this.playerView.classList.toggle('is-fullscreen', isFs);
         }
         const navFsText = document.getElementById('nav-fullscreen-text');
         const navFsBtn = document.getElementById('nav-fullscreen-btn');
@@ -616,13 +661,18 @@ class NetflixPlayer {
         if (this.subSyncToggleBtn) this.subSyncToggleBtn.classList.add('hidden');
         const disableBtn = document.getElementById('sub-disable-btn');
         if (disableBtn) disableBtn.classList.add('hidden');
+        this.setSubtitleButtonState(null);
+    }
+
+    setSubtitleButtonState(lang) {
         const subBtn = document.getElementById('player-subtitle-search-btn');
-        if (subBtn) {
-            subBtn.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:middle;margin-right:3px;"><rect x="2" y="4" width="20" height="16" rx="2"/><line x1="6" y1="15" x2="8" y2="15"/><line x1="10" y1="15" x2="14" y2="15"/><line x1="16" y1="15" x2="18" y2="15"/><line x1="6" y1="11" x2="12" y2="11"/><line x1="14" y1="11" x2="18" y2="11"/></svg> Subtitles`;
-            subBtn.style.background = '';
-            subBtn.style.color = '';
-            subBtn.style.fontWeight = '';
-        }
+        if (!subBtn) return;
+        const label = document.getElementById('player-sub-btn-label');
+        if (label) label.textContent = lang ? `Sub: ${String(lang).toUpperCase()}` : 'Subtitles';
+        subBtn.classList.toggle('is-active', Boolean(lang));
+        subBtn.style.background = '';
+        subBtn.style.color = '';
+        subBtn.style.fontWeight = '';
     }
 
     savePlaybackProgress(id, seconds) {
@@ -786,13 +836,94 @@ class NetflixPlayer {
         if (this.fullscreenBtn) {
             this.fullscreenBtn.onclick = (e) => {
                 e.stopPropagation();
+                this.hideSubFullscreenPrompt();
                 window.devflixFullscreen.toggle(document.documentElement);
                 this.hideTopBar();
             };
         }
 
-        document.addEventListener('fullscreenchange', () => this.syncFullscreenLabels());
-        document.addEventListener('webkitfullscreenchange', () => this.syncFullscreenLabels());
+        // 1-tap Fullscreen + Subtitle prompt buttons
+        const subFsBtn = document.getElementById('sub-fs-prompt-btn');
+        const subFsClose = document.getElementById('sub-fs-prompt-close');
+        if (subFsBtn) {
+            subFsBtn.onclick = (e) => {
+                e.stopPropagation();
+                this.hideSubFullscreenPrompt();
+                window.devflixFullscreen.enter(document.documentElement, true).catch(() => {});
+                this.hideTopBar();
+            };
+        }
+        if (subFsClose) {
+            subFsClose.onclick = (e) => {
+                e.stopPropagation();
+                this.hideSubFullscreenPrompt();
+            };
+        }
+
+        document.addEventListener('fullscreenchange', () => this.handleFullscreenChange());
+        document.addEventListener('webkitfullscreenchange', () => this.handleFullscreenChange());
+        document.addEventListener('mozfullscreenchange', () => this.handleFullscreenChange());
+    }
+
+    handleFullscreenChange() {
+        this.syncFullscreenLabels();
+        const fsEl = window.devflixFullscreen.getElement();
+
+        // When user clicks fullscreen inside the video iframe while custom subtitles are active,
+        // the browser hides all parent overlays. Automatically upgrade to document fullscreen so
+        // subtitles stay visible; if blocked by browser gesture policy, show a 1-tap prompt.
+        if (
+            fsEl &&
+            this.playerIframe &&
+            fsEl === this.playerIframe &&
+            this.isOpen() &&
+            this.parsedCues &&
+            this.parsedCues.length > 0 &&
+            !this._upgradingFullscreen
+        ) {
+            this._upgradingFullscreen = true;
+            window.devflixFullscreen.enter(document.documentElement, true)
+                .then(() => {
+                    this._upgradingFullscreen = false;
+                    this.hideSubFullscreenPrompt();
+                    this.hideTopBar();
+                })
+                .catch(() => {
+                    this._upgradingFullscreen = false;
+                    window.devflixFullscreen.exit();
+                    this.showSubFullscreenPrompt();
+                });
+            return;
+        }
+
+        if (fsEl && fsEl !== this.playerIframe) {
+            this.hideSubFullscreenPrompt();
+        }
+
+        if (!fsEl) {
+            try {
+                if (screen.orientation && typeof screen.orientation.unlock === 'function') {
+                    screen.orientation.unlock();
+                }
+            } catch (e) {}
+        }
+    }
+
+    showSubFullscreenPrompt() {
+        if (!this.subFsPrompt) return;
+        clearTimeout(this.subFsPromptTimer);
+        this.subFsPrompt.classList.remove('hidden');
+        this.showTopBar(6000);
+        this.subFsPromptTimer = setTimeout(() => {
+            this.hideSubFullscreenPrompt();
+        }, 10000);
+    }
+
+    hideSubFullscreenPrompt() {
+        clearTimeout(this.subFsPromptTimer);
+        if (this.subFsPrompt) {
+            this.subFsPrompt.classList.add('hidden');
+        }
     }
 
     isOpen() {
@@ -1425,13 +1556,7 @@ class NetflixPlayer {
         this.fpsModeIndex = 0;
         this.populateCuePicker(cues);
 
-        const subBtn = document.getElementById('player-subtitle-search-btn');
-        if (subBtn) {
-            subBtn.innerHTML = `💬 Sub: ${(metaInfo.lang || 'ON').toUpperCase()} ✓`;
-            subBtn.style.background = '#46d369';
-            subBtn.style.color = '#000';
-            subBtn.style.fontWeight = '700';
-        }
+        this.setSubtitleButtonState(metaInfo.lang || 'ON');
 
         if (this.subSyncToggleBtn) this.subSyncToggleBtn.classList.remove('hidden');
         const disableBtn = document.getElementById('sub-disable-btn');
@@ -1530,6 +1655,7 @@ class NetflixPlayer {
 
     close(fromPopState = false) {
         clearTimeout(this.barHideTimer);
+        this.hideSubFullscreenPrompt();
         this.disableCustomSubtitle();
         if (this.wakePill) this.wakePill.classList.add('hidden');
         if (this.playerTopBar) this.playerTopBar.classList.remove('bar-hidden');

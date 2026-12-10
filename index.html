@@ -14,10 +14,14 @@
     <link rel="stylesheet" href="css/style.css">
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#0a0a0c">
+    <meta name="application-name" content="DevFlix">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-title" content="DevFlix">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23e50914'><polygon points='5 3 19 12 5 21 5 3'/></svg>">
+    <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+    <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+    <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
 </head>
 <body class="vision-spatial-body">
 
@@ -650,16 +654,17 @@
     <div class="tv-player-view hidden" id="tv-player">
         <!-- Invisible top-edge hover zone + subtle corner button to wake top bar on Smart TV -->
         <div class="player-top-wake-zone" id="player-top-wake-zone"></div>
-        <button class="player-wake-pill hidden" id="player-wake-pill" title="Show Player Menu &amp; Controls">
-            ☰ Menu / Server
+        <button class="player-wake-pill hidden" id="player-wake-pill" title="Show Player Menu &amp; Controls" aria-label="Show player menu">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+            <span class="pbtn-label">Menu</span>
         </button>
 
         <div class="player-tv-bar" id="player-tv-bar">
             <div class="player-back-nav" id="player-back-nav" tabindex="0" role="button" aria-label="Back to DevFlix">
                 <button class="player-back-btn" title="Back to DevFlix" tabindex="-1">
-                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="15 18 9 12 15 6"/></svg>
+                    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="20" y1="12" x2="4" y2="12"/><polyline points="11 5 4 12 11 19"/></svg>
                 </button>
-                <div>
+                <div class="player-title-block">
                     <h3 class="player-title-tv" id="player-title-display">Movie Title</h3>
                     <p class="player-episode-subtitle" id="player-episode-display"></p>
                 </div>
@@ -667,43 +672,52 @@
 
             <div class="player-quick-tools">
                 <!-- Ad Shield Active Indicator -->
-                <div class="adshield-badge" id="adshield-status" title="AdShield Aktif: Anti-Redirect &amp; Anti-Framebusting dihidupkan">
+                <div class="adshield-badge" id="adshield-status" title="AdShield Aktif: Anti-Redirect &amp; Anti-Framebusting dihidupkan" tabindex="0">
                     <span class="adshield-dot"></span>
                     <span class="adshield-text" id="adshield-label">🛡️ Ad Shield</span>
                 </div>
 
                 <!-- TV Episode Selector if Series -->
-                <div id="tv-ep-controls" class="hidden" style="display:flex;align-items:center;gap:0.5rem;">
-                    <select id="player-season-select" class="tv-server-picker"></select>
-                    <select id="player-episode-select" class="tv-server-picker"></select>
-                    <button class="tv-ep-picker-btn" id="player-next-ep-btn">Next Ep ▶</button>
+                <div id="tv-ep-controls" class="player-ep-group hidden">
+                    <select id="player-season-select" class="tv-server-picker" title="Season"></select>
+                    <select id="player-episode-select" class="tv-server-picker" title="Episode"></select>
+                    <button class="tv-ep-picker-btn" id="player-next-ep-btn" title="Next Episode">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 4 15 12 5 20 5 4"/><rect x="17" y="4" width="2.6" height="16" rx="1"/></svg>
+                        <span class="pbtn-label">Next Episode</span>
+                    </button>
                 </div>
 
                 <!-- Subtitle Search Button -->
                 <button class="tv-ep-picker-btn" id="player-subtitle-search-btn" title="Search Subtitles (OpenSubtitles &amp; SubDL)">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:middle;margin-right:3px;"><rect x="2" y="4" width="20" height="16" rx="2"/><line x1="6" y1="15" x2="8" y2="15"/><line x1="10" y1="15" x2="14" y2="15"/><line x1="16" y1="15" x2="18" y2="15"/><line x1="6" y1="11" x2="12" y2="11"/><line x1="14" y1="11" x2="18" y2="11"/></svg>
-                    Subtitles
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><line x1="6" y1="15" x2="8" y2="15"/><line x1="10" y1="15" x2="14" y2="15"/><line x1="16" y1="15" x2="18" y2="15"/><line x1="6" y1="11" x2="12" y2="11"/><line x1="14" y1="11" x2="18" y2="11"/></svg>
+                    <span class="pbtn-label" id="player-sub-btn-label">Subtitles</span>
                 </button>
 
                 <!-- Live Subtitle Sync Button (Visible anytime to adjust timing on Server 4 & others) -->
                 <button class="tv-ep-picker-btn hidden" id="player-sub-sync-toggle-btn" title="Laraskan Masa / Sync Subtitle Secara Live">
-                    ⏱️ Sync Sub
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="13" r="8"/><polyline points="12 9 12 13 15 15"/><line x1="9" y1="2" x2="15" y2="2"/></svg>
+                    <span class="pbtn-label">Sync Sub</span>
                 </button>
 
                 <!-- Server Quality Switcher -->
                 <select id="player-server-select" class="tv-server-picker" title="Stream Server"></select>
 
                 <!-- Next Server Button if current is buffering -->
-                <button class="tv-ep-picker-btn" id="player-next-server-btn" title="Switch to Backup Server">⚡ Next Server</button>
+                <button class="tv-ep-picker-btn" id="player-next-server-btn" title="Switch to Backup Server">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                    <span class="pbtn-label">Next Server</span>
+                </button>
 
                 <!-- Large Easy-Click TV Fullscreen Button -->
                 <button class="tv-ep-picker-btn player-fs-pill" id="player-fullscreen-btn" title="Toggle Fullscreen">
-                    <span id="player-fs-label">⛶ Fullscreen</span>
+                    <svg class="fs-icon-enter" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 9 4 4 9 4"/><polyline points="15 4 20 4 20 9"/><polyline points="20 15 20 20 15 20"/><polyline points="9 20 4 20 4 15"/></svg>
+                    <svg class="fs-icon-exit" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 4 9 9 4 9"/><polyline points="20 9 15 9 15 4"/><polyline points="15 20 15 15 20 15"/><polyline points="4 15 9 15 9 20"/></svg>
+                    <span class="pbtn-label" id="player-fs-label">Full Screen</span>
                 </button>
 
                 <!-- Hide Top Bar Immediately for Pure Fullscreen Video -->
-                <button class="tv-ep-picker-btn" id="player-hide-bar-btn" title="Sembunyikan Bar Atas">
-                    ▲ Hide
+                <button class="tv-ep-picker-btn player-icon-only" id="player-hide-bar-btn" title="Sembunyikan Bar Atas" aria-label="Hide controls">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>
                 </button>
             </div>
         </div>
@@ -742,14 +756,24 @@
             </div>
 
             <!-- REAL-TIME SUBTITLE OVERLAY CONTAINER -->
-            <div id="player-subtitle-overlay" class="hidden" style="position:absolute;bottom:70px;left:50%;transform:translateX(-50%);max-width:85%;text-align:center;pointer-events:none;z-index:20;">
-                <span id="player-subtitle-text" style="display:inline-block;background:rgba(0,0,0,0.78);color:#fff;font-size:1.5rem;font-weight:600;padding:5px 16px;border-radius:8px;line-height:1.4;text-shadow:0 2px 4px rgba(0,0,0,0.95);letter-spacing:0.3px;font-family:system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;"></span>
+            <div id="player-subtitle-overlay" class="player-subtitle-overlay hidden" aria-live="polite">
+                <span id="player-subtitle-text" class="player-subtitle-text"></span>
+            </div>
+
+            <!-- 1-TAP FULLSCREEN + SUBTITLE PROMPT (when iframe fullscreen hides subtitles) -->
+            <div id="player-sub-fs-prompt" class="player-sub-fs-prompt hidden" role="alert">
+                <span class="sub-fs-prompt-msg">Subtitle hilang dalam fullscreen player asal</span>
+                <button type="button" class="sub-fs-prompt-cta" id="sub-fs-prompt-btn">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 9 4 4 9 4"/><polyline points="15 4 20 4 20 9"/><polyline points="20 15 20 20 15 20"/><polyline points="9 20 4 20 4 15"/></svg>
+                    <span>Fullscreen + Subtitle</span>
+                </button>
+                <button type="button" class="sub-fs-prompt-close" id="sub-fs-prompt-close" aria-label="Tutup">✕</button>
             </div>
         </div>
 
         <!-- Subtitle Search & Injector Modal Dialog -->
         <div id="player-subtitle-modal" class="sub-modal-backdrop hidden" style="position:fixed;inset:0;background:rgba(0,0,0,0.88);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);z-index:35000;display:flex;align-items:center;justify-content:center;padding:1rem;">
-            <div style="background:rgba(20,20,25,0.95);border:1px solid rgba(255,255,255,0.15);border-radius:18px;max-width:620px;width:100%;max-height:85vh;display:flex;flex-direction:column;box-shadow:0 30px 80px rgba(0,0,0,0.8);overflow:hidden;">
+            <div class="sub-modal-card" style="background:rgba(20,20,25,0.95);border:1px solid rgba(255,255,255,0.15);border-radius:18px;max-width:620px;width:100%;max-height:85vh;display:flex;flex-direction:column;box-shadow:0 30px 80px rgba(0,0,0,0.8);overflow:hidden;">
                 <!-- Header -->
                 <div style="padding:1.25rem 1.5rem;border-bottom:1px solid rgba(255,255,255,0.1);display:flex;align-items:center;justify-content:space-between;background:rgba(255,255,255,0.03);">
                     <div>
@@ -796,7 +820,7 @@
                 </div>
 
                 <!-- Footer Tip -->
-                <div style="padding:0.85rem 1.5rem;background:rgba(0,0,0,0.4);border-top:1px solid rgba(255,255,255,0.06);display:flex;align-items:center;justify-content:space-between;font-size:0.8rem;color:var(--text-muted,#888);">
+                <div class="sub-modal-footer" style="padding:0.85rem 1.5rem;background:rgba(0,0,0,0.4);border-top:1px solid rgba(255,255,255,0.06);display:flex;align-items:center;justify-content:space-between;font-size:0.8rem;color:var(--text-muted,#888);">
                     <span>💡 Tip: Tekan "Gunakan Subtitle" untuk pasang pada player atau muat turun fail .srt</span>
                     <a id="sub-open-external-btn" href="#" target="_blank" rel="noreferrer" style="color:var(--accent-red,#e50914);text-decoration:none;font-weight:600;">Buka Subscene / SubDL ↗</a>
                 </div>
@@ -833,5 +857,6 @@
     <script src="js/servers.js"></script>
     <script src="js/player.js"></script>
     <script src="js/app.js"></script>
+    <script src="js/pwa.js"></script>
 </body>
 </html>
